@@ -471,7 +471,7 @@ void RecordingRow::render()
 			tag = text("VideoPress.Tag.Uploaded");
 		}
 	} else if (m_job.state == State::Queued) {
-		tag = text("VideoPress.Tag.Queued");
+		tag = m_job.retryAtMs ? text("VideoPress.Tag.Retrying") : text("VideoPress.Tag.Queued");
 	} else if (m_job.state == State::Failed) {
 		tag = text("VideoPress.Tag.Failed");
 		tagStyle = "danger";

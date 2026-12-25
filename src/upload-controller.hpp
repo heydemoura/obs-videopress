@@ -5,6 +5,7 @@
 
 #include <api-error.hpp>
 #include <tus-upload.hpp>
+#include <upload-queue-store.hpp>
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -14,6 +15,8 @@
 #include <QPointer>
 #include <QTimer>
 #include <QUrl>
+
+#include <functional>
 
 namespace videopress {
 class JetpackSiteClient;
@@ -27,10 +30,11 @@ struct UploadSource {
 	QString resolutionLabel; // e.g. "1080p60"; empty when unknown
 };
 
-// Prototype upload queue: one upload at a time, in memory (a persistent queue comes
-// later). A failed upload keeps its TUS resume state, so "Retry" continues where it
-// stopped instead of starting over. After an upload it polls VideoPress until the video
-// has finished processing.
+// Upload queue: one upload at a time, saved to disk after every change so it survives OBS
+// closing or crashing. An upload keeps its TUS resume state, so it continues where it
+// stopped instead of starting over. Dropped connections and server errors are retried with
+// growing waits; anything else fails until the user retries. After an upload it polls
+// VideoPress until the video has finished processing.
 class UploadController : public QObject {
 	Q_OBJECT
 
@@ -51,6 +55,7 @@ public:
 		Source source;
 		qint64 bytesSent = 0;
 		qint64 bytesTotal = 0;
+		qint64 modifiedMs = 0;  // of the file, when it was added
 		qint64 etaSeconds = -1; // -1 while the transfer rate is not known yet
 		QString message;
 		QString guid;
@@ -58,13 +63,25 @@ public:
 		Processing processing = Processing::Unknown;
 		QUrl posterUrl;
 		videopress::TusResumeState resume;
+		int attempts = 0;     // failed attempts since the last progress
+		qint64 retryAtMs = 0; // a Queued job waits until then; 0 = no wait
 	};
 
 	// The service's current upload size limit.
 	static constexpr qint64 kMaxUploadBytes = 6LL * 1024 * 1024 * 1024;
 
-	explicit UploadController(videopress::SettingsStore *settings, QObject *parent = nullptr);
+	UploadController(videopress::SettingsStore *settings, const QString &queuePath, QObject *parent = nullptr);
 	~UploadController() override;
+
+	// Reads the saved queue and continues its uploads. Nothing is written before this.
+	void restore();
+	// OBS is closing: stops the running upload without failing it, and saves the queue.
+	void shutdown();
+
+	// Base for every upload's options (server, chunk size), and the wait before a retry.
+	// Tests change them.
+	void setUploadDefaults(const videopress::TusUploadOptions &defaults) { m_uploadDefaults = defaults; }
+	void setRetryDelay(std::function<qint64(int attempt)> delay) { m_retryDelay = std::move(delay); }
 
 	// start=false leaves the job Pending (and selected) until the user uploads it.
 	int add(const QString &path, const QString &title, qint64 blogId, bool start, const Source &source = {});
@@ -101,17 +118,26 @@ signals:
 
 private:
 	Job *find(int id);
+	void changed(int id); // saves the queue and emits jobChanged()
+	void persist();
+	void fail(Job &job, const QString &message);
+	void onUploadFailed(int id, const videopress::ApiError &error);
 	void pump();
 	void begin(Job &job);
 	void finishActive();
 	void pollProcessing();
 
 	videopress::SettingsStore *m_settings;
+	videopress::UploadQueueStore m_store;
+	videopress::TusUploadOptions m_uploadDefaults;
+	std::function<qint64(int attempt)> m_retryDelay;
 	QNetworkAccessManager m_network;
 	QList<Job> m_jobs;
 	int m_nextId = 1;
 	int m_activeId = 0;
 	bool m_paused = false;
+	bool m_restored = false;
+	bool m_shutdown = false;
 	QPointer<videopress::TusUpload> m_upload;
 	QPointer<videopress::JetpackSiteClient> m_client;
 
@@ -119,5 +145,6 @@ private:
 	QElapsedTimer m_rateClock;
 	qint64 m_rateStartBytes = 0;
 
+	QTimer m_retryTimer;
 	QTimer m_processingPoll;
 };

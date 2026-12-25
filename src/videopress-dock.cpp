@@ -94,10 +94,11 @@ const QString kTitleTemplate = QStringLiteral("{date} {time}");
 
 } // namespace
 
-VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, std::function<void()> saveSettings, QWidget *parent)
+VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QString &queuePath,
+			       std::function<void()> saveSettings, QWidget *parent)
 	: QWidget(parent),
 	  m_settings(settings),
-	  m_uploads(new UploadController(settings, this)),
+	  m_uploads(new UploadController(settings, queuePath, this)),
 	  m_saveSettings(std::move(saveSettings)),
 	  m_sitesEmpty(new QWidget(this)),
 	  m_sitesEmptyTitle(new QLabel(text("VideoPress.Empty.Title"), m_sitesEmpty)),

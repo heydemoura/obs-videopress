@@ -39,8 +39,8 @@ class VideoPressDock : public QWidget {
 
 public:
 	// Owns the upload queue, so uploads stop when the OBS main window (and this dock) goes.
-	VideoPressDock(videopress::SettingsStore *settings, std::function<void()> saveSettings,
-		       QWidget *parent = nullptr);
+	VideoPressDock(videopress::SettingsStore *settings, const QString &queuePath,
+		       std::function<void()> saveSettings, QWidget *parent = nullptr);
 
 	UploadController *uploads() const { return m_uploads; }
 
