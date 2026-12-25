@@ -13,6 +13,7 @@ foreach(
   IN
   ITEMS
     test-api-error
+    test-auto-remux
     test-jetpack-site-client
     test-locale
     test-oauth

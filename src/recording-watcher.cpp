@@ -25,23 +25,19 @@ QString takeObsString(char *value)
 	return result;
 }
 
-bool autoRemuxEnabled()
+videopress::AutoRemuxSettings autoRemuxSettings()
 {
+	videopress::AutoRemuxSettings settings;
 	config_t *config = obs_frontend_get_profile_config();
-	return config && config_get_bool(config, "Video", "AutoRemux");
-}
-
-// The file OBS's auto-remux writes next to `path` (OBSBasic::AutoRemux), or empty when
-// the container is uploaded as recorded.
-QString remuxCandidateFor(const QString &path)
-{
-	const QFileInfo info(path);
-	const QString suffix = info.suffix().toLower();
-	if (suffix != QLatin1String("mkv") && suffix != QLatin1String("flv") && suffix != QLatin1String("ts"))
-		return QString();
-	if (!autoRemuxEnabled())
-		return QString();
-	return info.path() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral(".mp4");
+	if (!config)
+		return settings;
+	const bool advanced = QByteArray(config_get_string(config, "Output", "Mode")) == "Advanced";
+	settings.enabled = config_get_bool(config, "Video", "AutoRemux");
+	settings.customFfmpegOutput = advanced &&
+				      qstricmp(config_get_string(config, "AdvOut", "RecType"), "FFmpeg") == 0;
+	settings.recordingFormat =
+		QString::fromUtf8(config_get_string(config, advanced ? "AdvOut" : "SimpleOutput", "RecFormat2"));
+	return settings;
 }
 
 } // namespace
@@ -96,13 +92,18 @@ void RecordingWatcher::handleRecordingStarted()
 					    .arg(video.output_height)
 					    .arg(qRound(double(video.fps_num) / double(video.fps_den)));
 	connectOutput();
+
+	// Neither the profile nor the encoder can change until the recording ends.
+	m_remux = autoRemuxSettings();
+	if (const obs_encoder_t *encoder = m_output ? obs_output_get_video_encoder(m_output) : nullptr)
+		m_remux.videoCodec = QString::fromUtf8(obs_encoder_get_codec(encoder));
 }
 
 void RecordingWatcher::handleFileChanged(const QString &nextFile)
 {
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	if (!m_currentPath.isEmpty() && m_currentPath != nextFile)
-		enqueue(m_currentPath, false, m_segmentStartedMs ? now - m_segmentStartedMs : 0);
+		enqueue(m_currentPath, m_segmentStartedMs ? now - m_segmentStartedMs : 0);
 	m_currentPath = nextFile;
 	m_segmentStartedMs = now;
 }
@@ -113,7 +114,7 @@ void RecordingWatcher::handleRecordingStopped()
 	const QString path = takeObsString(obs_frontend_get_last_recording());
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	if (!path.isEmpty())
-		enqueue(path, true, m_segmentStartedMs ? now - m_segmentStartedMs : 0);
+		enqueue(path, m_segmentStartedMs ? now - m_segmentStartedMs : 0);
 	m_currentPath.clear();
 	m_segmentStartedMs = 0;
 }
@@ -138,13 +139,13 @@ void RecordingWatcher::disconnectOutput()
 	m_output = nullptr;
 }
 
-void RecordingWatcher::enqueue(const QString &path, bool recordingEnded, qint64 durationMs)
+void RecordingWatcher::enqueue(const QString &path, qint64 durationMs)
 {
 	PendingFile pending;
 	pending.path = path;
 	pending.durationMs = durationMs;
-	// Split parts are never remuxed individually while recording continues.
-	pending.remuxCandidate = recordingEnded ? remuxCandidateFor(path) : QString();
+	// Each part of a split recording is remuxed too, as soon as the next one starts.
+	pending.remuxCandidate = videopress::autoRemuxOutput(path, m_remux);
 	pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() +
 			     (pending.remuxCandidate.isEmpty() ? kStabilityTimeoutMs : kRemuxTimeoutMs);
 	m_pending.insert(path, pending);
