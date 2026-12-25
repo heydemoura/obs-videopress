@@ -41,6 +41,7 @@ constexpr qint64 kBlogId = 42;
 constexpr qint64 kOtherBlogId = 43;
 
 using State = UploadController::State;
+using Pause = UploadController::Pause;
 
 } // namespace
 
@@ -120,7 +121,8 @@ private:
 		defaults.chunkRetryDelaysMs = {};
 		m_queue->setUploadDefaults(defaults);
 		m_queue->setRetryDelay([](int) { return 20; });
-		m_queue->setPaused(paused);
+		if (paused)
+			m_queue->setPause(Pause::Streaming);
 		m_queue->restore();
 	}
 
@@ -261,7 +263,7 @@ private slots:
 		const int first = m_queue->add(path, QStringLiteral("1"), kBlogId, true);
 		const int second = m_queue->add(path, QStringLiteral("2"), kBlogId, true);
 		const int other = m_queue->add(path, QStringLiteral("3"), kOtherBlogId, true);
-		m_queue->setPaused(false);
+		m_queue->setPause(Pause::None);
 		QTRY_COMPARE(stateOf(other), State::Done);
 		QCOMPARE(stateOf(first), State::Failed);
 		QCOMPARE(stateOf(second), State::Failed);
@@ -292,7 +294,7 @@ private slots:
 		const QString path = writeFile("video");
 		m_queue->add(path, QStringLiteral("Take"), kBlogId, true);
 		QVERIFY(QFile::remove(path));
-		m_queue->setPaused(false);
+		m_queue->setPause(Pause::None);
 		QCOMPARE(only().state, State::Failed);
 		QVERIFY(only().message.contains(QStringLiteral("no longer")));
 	}
@@ -314,6 +316,39 @@ private slots:
 		QCOMPARE(m_queue->jobs().at(1).state, State::Pending);
 		QVERIFY(m_queue->jobs().at(1).selected);
 		QCOMPARE(m_created, 0);
+	}
+
+	void pausingStopsTheRunningUpload()
+	{
+		const QByteArray contents(3500, 'v');
+		startSession();
+		m_queue->setSpeedLimit(2000); // slow enough to pause halfway through the second chunk
+		const int id = m_queue->add(writeFile(contents), QStringLiteral("Take"), kBlogId, true);
+		QTRY_VERIFY(m_queue->job(id)->bytesSent > 1000);
+
+		m_queue->setPause(Pause::Recording);
+		QCOMPARE(stateOf(id), State::Queued);
+		QCOMPARE(m_queue->job(id)->bytesSent, qint64(1000));
+		const qsizetype requests = m_server->requests().size();
+		QTest::qWait(300);
+		QCOMPARE(m_server->requests().size(), requests);
+
+		m_queue->setSpeedLimit(0);
+		m_queue->setPause(Pause::None);
+		QTRY_COMPARE(stateOf(id), State::Done);
+		QCOMPARE(m_created, 1);
+		QCOMPARE(m_uploaded.value("key1"), contents);
+	}
+
+	void theSpeedLimitAppliesToARunningUpload()
+	{
+		startSession();
+		m_queue->setSpeedLimit(100); // 15 seconds at this speed
+		const int id = m_queue->add(writeFile(QByteArray(1500, 'v')), QStringLiteral("Take"), kBlogId, true);
+		QTRY_VERIFY(m_queue->job(id)->bytesSent > 0);
+		QCOMPARE(stateOf(id), State::Uploading);
+		m_queue->setSpeedLimit(0);
+		QTRY_COMPARE_WITH_TIMEOUT(stateOf(id), State::Done, 2000);
 	}
 
 	void setsAnUnreadableQueueAside()
