@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QPixmap>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -18,6 +19,7 @@
 #include <functional>
 
 class BlueprintFrame;
+class DetailsDialog;
 class DropOverlay;
 class QLabel;
 class QLineEdit;
@@ -81,7 +83,11 @@ private:
 	void chooseFiles();
 	void uploadFiles(const QStringList &paths);
 	void setAutoUpload(bool enabled);
-	void showLimitsMenu();
+	void showOptionsMenu();
+	void setAfterRecording(videopress::AfterRecording choice);
+	void askForTitleTemplate();
+	void editDetails(int jobId);
+	void deleteFile(int jobId);
 	void changeProfile(const std::function<void(videopress::ProfileSettings &)> &change);
 
 	void addRow(int jobId);
@@ -124,15 +130,17 @@ private:
 	QWidget *m_emptyList;
 	QLabel *m_emptyIcon;
 	QLabel *m_emptyTitle;
+	QLabel *m_emptyBody;
 	QPushButton *m_chooseFile;
 	QVBoxLayout *m_rows;
 	DropOverlay *m_dropOverlay;
 	QHash<int, RecordingRow *> m_rowWidgets;
+	QHash<int, QPointer<DetailsDialog>> m_detailsDialogs;
 
 	// Footer
 	SelectBox *m_autoUpload;
 	QLabel *m_autoLabel = nullptr;
-	QPushButton *m_limits;
+	QPushButton *m_options;
 	QLabel *m_footerText;
 	BlueprintFrame *m_uploadFrame;
 	QPushButton *m_uploadSelected;

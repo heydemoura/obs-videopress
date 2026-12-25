@@ -4,6 +4,7 @@
 #pragma once
 
 #include "tus-upload.hpp"
+#include "video-details.hpp"
 
 #include <QDateTime>
 #include <QList>
@@ -19,7 +20,11 @@ struct QueuedUpload {
 
 	QString path;
 	QString title;
+	QString description;
+	Privacy privacy = Privacy::SiteDefault;
+	int unsentDetails = 0; // UploadController::Detail flags
 	qint64 blogId = 0;
+	bool blogChosen = false; // for this video, instead of the site shown in the dock
 	State state = State::Pending;
 	bool selected = false;
 	bool fromRecording = false;
@@ -31,6 +36,7 @@ struct QueuedUpload {
 	qint64 modifiedMs = 0;
 	QString message;
 	QString guid;
+	qint64 mediaId = 0;
 	QDateTime uploadedAt;
 	bool processing = false; // VideoPress is still converting it
 	bool ready = false;      // it plays; neither means we can't tell

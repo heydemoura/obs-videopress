@@ -13,6 +13,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 
@@ -46,13 +47,20 @@ public:
 	// What the user is doing that uploads should not get in the way of.
 	enum class Pause { None, Streaming, Recording };
 
+	// Fields of an uploaded video that the site does not have yet.
+	enum Detail { TitleDetail = 1, DescriptionDetail = 2, PrivacyDetail = 4 };
+
 	using Source = UploadSource;
 
 	struct Job {
 		int id = 0;
 		QString path;
 		QString title;
+		QString description;
+		videopress::Privacy privacy = videopress::Privacy::SiteDefault;
+		int unsentDetails = 0; // Detail flags, sent once the upload is done
 		qint64 blogId = 0;
+		bool blogChosen = false; // for this video, so uploading ignores the dock's site
 		State state = State::Pending;
 		bool selected = false;
 		Source source;
@@ -62,12 +70,15 @@ public:
 		qint64 etaSeconds = -1; // -1 while the transfer rate is not known yet
 		QString message;
 		QString guid;
+		qint64 mediaId = 0; // the attachment on the site
 		QDateTime uploadedAt;
 		Processing processing = Processing::Unknown;
 		QUrl posterUrl;
 		videopress::TusResumeState resume;
 		int attempts = 0;     // failed attempts since the last progress
 		qint64 retryAtMs = 0; // a Queued job waits until then; 0 = no wait
+		int detailsAttempts = 0;
+		qint64 detailsRetryAtMs = 0;
 	};
 
 	// The service's current upload size limit.
@@ -94,6 +105,10 @@ public:
 	void cancelAll();
 	void remove(int id);
 	void setSelected(int id, bool selected);
+	// Works in any state: what the upload can't carry is sent to the site after it.
+	// blogId 0 keeps the site; it can only change before the upload starts.
+	void setDetails(int id, const videopress::VideoDetails &details, qint64 blogId = 0);
+	void retryDetails(int id);
 	// Stops the running upload too; it continues from its last finished chunk.
 	void setPause(Pause pause);
 	Pause pause() const { return m_pause; }
@@ -131,6 +146,11 @@ private:
 	void begin(Job &job);
 	void finishActive();
 	void pollProcessing();
+	void sendDetails();
+	void sendDetails(Job &job);
+	void onDetailsSent(int id, const videopress::VideoUpdate &update, const videopress::ApiError &error);
+	// nullptr without a saved password.
+	videopress::JetpackSiteClient *newClient(qint64 blogId);
 
 	videopress::SettingsStore *m_settings;
 	videopress::UploadQueueStore m_store;
@@ -151,5 +171,7 @@ private:
 	qint64 m_rateStartBytes = 0;
 
 	QTimer m_retryTimer;
+	QTimer m_detailsTimer;
+	QSet<int> m_sendingDetails;
 	QTimer m_processingPoll;
 };

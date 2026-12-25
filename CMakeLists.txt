@@ -57,6 +57,8 @@ target_sources(
     src/add-site-dialog.hpp
     src/credential-store.cpp
     src/credential-store.hpp
+    src/details-dialog.cpp
+    src/details-dialog.hpp
     src/dock-icons.cpp
     src/dock-icons.hpp
     src/dock-theme.cpp
