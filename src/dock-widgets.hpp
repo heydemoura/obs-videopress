@@ -98,6 +98,8 @@ public:
 	RecordingRow(const DockTheme *theme, QWidget *parent = nullptr);
 	void setJob(const UploadController::Job &job);
 	void setPoster(const QPixmap &poster);
+	// Shown when the video goes to another site than the dock's; empty otherwise.
+	void setSiteName(const QString &name);
 	void refreshTheme();
 	int jobId() const { return m_job.id; }
 
@@ -109,10 +111,13 @@ signals:
 	void openLinkClicked();
 	void removeRequested();
 	void showFileRequested();
+	void editRequested();
+	void deleteFileRequested();
 
 protected:
 	void paintEvent(QPaintEvent *event) override;
 	void contextMenuEvent(QContextMenuEvent *event) override;
+	void mouseDoubleClickEvent(QMouseEvent *event) override;
 
 private:
 	void render();
@@ -120,6 +125,7 @@ private:
 
 	const DockTheme *m_theme;
 	UploadController::Job m_job;
+	QString m_siteName;
 
 	SelectBox *m_select;
 	QLabel *m_status;

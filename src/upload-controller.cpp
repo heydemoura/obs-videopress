@@ -36,6 +36,9 @@ constexpr qint64 kRateWarmupMs = 3000;
 // A lost connection is retried until it is back. A server that keeps failing is not.
 constexpr int kMaxServerAttempts = 10;
 
+const QByteArray kUserAgent = QByteArrayLiteral("obs-videopress/") + PLUGIN_VERSION;
+const QString kNoPassword = QStringLiteral("No saved password for this site. Remove the site and add it again.");
+
 qint64 modifiedMs(const QFileInfo &info)
 {
 	return info.lastModified().toMSecsSinceEpoch();
@@ -66,7 +69,11 @@ QueuedUpload toStored(const UploadController::Job &job)
 	}
 	upload.path = job.path;
 	upload.title = job.title;
+	upload.description = job.description;
+	upload.privacy = job.privacy;
+	upload.unsentDetails = job.unsentDetails;
 	upload.blogId = job.blogId;
+	upload.blogChosen = job.blogChosen;
 	upload.selected = job.selected;
 	upload.fromRecording = job.source.fromRecording;
 	upload.durationMs = job.source.durationMs;
@@ -75,6 +82,7 @@ QueuedUpload toStored(const UploadController::Job &job)
 	upload.modifiedMs = job.modifiedMs;
 	upload.message = job.message;
 	upload.guid = job.guid;
+	upload.mediaId = job.mediaId;
 	upload.uploadedAt = job.uploadedAt;
 	upload.processing = job.processing == UploadController::Processing::Processing;
 	upload.ready = job.processing == UploadController::Processing::Ready;
@@ -111,7 +119,11 @@ UploadController::Job fromStored(const QueuedUpload &upload)
 	}
 	job.path = upload.path;
 	job.title = upload.title;
+	job.description = upload.description;
+	job.privacy = upload.privacy;
+	job.unsentDetails = upload.unsentDetails;
 	job.blogId = upload.blogId;
+	job.blogChosen = upload.blogChosen;
 	job.selected = upload.selected;
 	job.source = {upload.fromRecording, upload.durationMs, upload.resolutionLabel};
 	job.bytesTotal = upload.size;
@@ -119,6 +131,7 @@ UploadController::Job fromStored(const QueuedUpload &upload)
 	job.modifiedMs = upload.modifiedMs;
 	job.message = upload.message;
 	job.guid = upload.guid;
+	job.mediaId = upload.mediaId;
 	job.uploadedAt = upload.uploadedAt;
 	job.posterUrl = upload.posterUrl;
 	job.resume = upload.resume;
@@ -148,6 +161,15 @@ QString describe(const ApiError &error)
 				       : error.message;
 }
 
+QString detailsError(const UploadController::Job &job, const QString &reason)
+{
+	const bool stillPublic = (job.unsentDetails & UploadController::PrivacyDetail) &&
+				 job.privacy == videopress::Privacy::Private;
+	return (stillPublic ? QStringLiteral("Uploaded, but not set to private: %1")
+			    : QStringLiteral("Uploaded, but its details were not saved: %1"))
+		.arg(reason);
+}
+
 } // namespace
 
 UploadController::UploadController(videopress::SettingsStore *settings, const QString &queuePath, QObject *parent)
@@ -160,6 +182,8 @@ UploadController::UploadController(videopress::SettingsStore *settings, const QS
 {
 	m_retryTimer.setSingleShot(true);
 	connect(&m_retryTimer, &QTimer::timeout, this, &UploadController::pump);
+	m_detailsTimer.setSingleShot(true);
+	connect(&m_detailsTimer, &QTimer::timeout, this, qOverload<>(&UploadController::sendDetails));
 	m_processingPoll.setInterval(kProcessingPollMs);
 	connect(&m_processingPoll, &QTimer::timeout, this, &UploadController::pollProcessing);
 }
@@ -197,6 +221,7 @@ void UploadController::restore()
 		m_processingPoll.start();
 		pollProcessing();
 	}
+	sendDetails();
 	pump();
 }
 
@@ -204,6 +229,7 @@ void UploadController::shutdown()
 {
 	m_shutdown = true;
 	m_retryTimer.stop();
+	m_detailsTimer.stop();
 	m_processingPoll.stop();
 	delete m_upload; // silent: the job stays Uploading, which is saved as queued
 	delete m_client;
@@ -310,8 +336,10 @@ void UploadController::startSelected(qint64 blogId)
 		if (job.selected && isSelectable(job))
 			ids.append(job.id);
 	}
-	for (int id : ids)
-		start(id, blogId);
+	for (int id : ids) {
+		const Job *job = this->job(id);
+		start(id, job->blogChosen ? job->blogId : blogId);
+	}
 }
 
 void UploadController::cancel(int id)
@@ -360,6 +388,148 @@ void UploadController::setSelected(int id, bool selected)
 		return;
 	job->selected = selected;
 	changed(id);
+}
+
+void UploadController::setDetails(int id, const videopress::VideoDetails &details, qint64 blogId)
+{
+	Job *job = find(id);
+	if (!job)
+		return;
+	if (blogId && isSelectable(*job)) {
+		if (blogId != job->blogId) {
+			job->resume = {}; // a TUS upload belongs to one blog
+			job->bytesSent = 0;
+			job->unsentDetails &= ~TitleDetail;
+		}
+		job->blogId = blogId;
+		job->blogChosen = true;
+	}
+
+	const bool done = job->state == State::Done;
+	// The title travels with the start of the upload.
+	const bool titleSent = done || job->state == State::Uploading || !job->resume.isEmpty();
+	if (titleSent && details.title != job->title)
+		job->unsentDetails |= TitleDetail;
+	if (done ? details.description != job->description : !details.description.isEmpty())
+		job->unsentDetails |= DescriptionDetail;
+	else if (!done)
+		job->unsentDetails &= ~DescriptionDetail;
+	if (done ? details.privacy != job->privacy : details.privacy != videopress::Privacy::SiteDefault)
+		job->unsentDetails |= PrivacyDetail;
+	else if (!done)
+		job->unsentDetails &= ~PrivacyDetail;
+
+	job->title = details.title;
+	job->description = details.description;
+	job->privacy = details.privacy;
+	if (done)
+		retryDetails(id);
+	else
+		changed(id);
+}
+
+void UploadController::retryDetails(int id)
+{
+	Job *job = find(id);
+	if (!job || job->state != State::Done)
+		return;
+	job->message.clear();
+	job->detailsAttempts = 0;
+	job->detailsRetryAtMs = 0;
+	changed(id);
+	sendDetails();
+}
+
+void UploadController::sendDetails()
+{
+	if (m_shutdown)
+		return;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	qint64 nextRetryMs = 0;
+	for (Job &job : m_jobs) {
+		// A message means it failed for good, until the user retries.
+		if (job.state != State::Done || !job.unsentDetails || !job.message.isEmpty() ||
+		    m_sendingDetails.contains(job.id))
+			continue;
+		if (job.detailsRetryAtMs <= now)
+			sendDetails(job);
+		else
+			nextRetryMs = nextRetryMs ? std::min(nextRetryMs, job.detailsRetryAtMs) : job.detailsRetryAtMs;
+	}
+	if (nextRetryMs)
+		m_detailsTimer.start(int(nextRetryMs - now));
+}
+
+void UploadController::sendDetails(Job &job)
+{
+	JetpackSiteClient *client = newClient(job.blogId);
+	if (!client || job.mediaId <= 0) {
+		job.message = detailsError(job, client ? QStringLiteral("The site did not say which video it is.")
+						       : kNoPassword);
+		delete client;
+		changed(job.id);
+		return;
+	}
+	videopress::VideoUpdate update;
+	update.mediaId = job.mediaId;
+	update.guid = job.guid;
+	if (job.unsentDetails & TitleDetail)
+		update.title = job.title;
+	if (job.unsentDetails & DescriptionDetail)
+		update.description = job.description;
+	if (job.unsentDetails & PrivacyDetail)
+		update.privacy = job.privacy;
+
+	const int id = job.id;
+	m_sendingDetails.insert(id);
+	client->updateVideo(update, [this, client, id, update](const ApiError &error) {
+		client->deleteLater();
+		m_sendingDetails.remove(id);
+		onDetailsSent(id, update, error);
+	});
+}
+
+void UploadController::onDetailsSent(int id, const videopress::VideoUpdate &update, const ApiError &error)
+{
+	Job *job = find(id);
+	if (!job)
+		return;
+	if (!error.isError()) {
+		// A field edited again while this was on its way still has to be sent.
+		if (update.title == job->title)
+			job->unsentDetails &= ~TitleDetail;
+		if (update.description == job->description)
+			job->unsentDetails &= ~DescriptionDetail;
+		if (update.privacy == job->privacy)
+			job->unsentDetails &= ~PrivacyDetail;
+		job->detailsAttempts = 0;
+	} else {
+		obs_log(LOG_WARNING, "saving the details of %s failed: HTTP %d %s: %s", job->guid.toUtf8().constData(),
+			error.httpStatus, error.code.toUtf8().constData(), error.message.toUtf8().constData());
+		++job->detailsAttempts;
+		// Right after an upload the site may still be adding the video.
+		if (error.isRetryable() &&
+		    (error.kind == ErrorKind::Network || job->detailsAttempts <= kMaxServerAttempts))
+			job->detailsRetryAtMs =
+				QDateTime::currentMSecsSinceEpoch() + m_retryDelay(job->detailsAttempts);
+		else
+			job->message = detailsError(*job, describe(error));
+	}
+	changed(id);
+	sendDetails();
+}
+
+JetpackSiteClient *UploadController::newClient(qint64 blogId)
+{
+	const videopress::SiteEntry *site = m_settings->site(blogId);
+	const QString password =
+		site ? credential_store::load(credential_store::accountFor(site->siteUrl, site->username)) : QString();
+	if (password.isEmpty())
+		return nullptr;
+	auto *client =
+		new JetpackSiteClient(&m_network, {site->siteUrl, site->username, password, site->apiRoot}, this);
+	client->setUserAgent(kUserAgent);
+	return client;
 }
 
 void UploadController::setPause(Pause pause)
@@ -429,14 +599,6 @@ void UploadController::pump()
 
 void UploadController::begin(Job &job)
 {
-	const videopress::SiteEntry *site = m_settings->site(job.blogId);
-	const QString password =
-		site ? credential_store::load(credential_store::accountFor(site->siteUrl, site->username)) : QString();
-	if (!site || password.isEmpty()) {
-		fail(job, QStringLiteral("No saved password for this site. Remove the site and add it again."));
-		pump();
-		return;
-	}
 	const QFileInfo info(job.path);
 	if (!info.isFile()) {
 		fail(job, QStringLiteral("The file is no longer at %1.").arg(info.absolutePath()));
@@ -449,6 +611,13 @@ void UploadController::begin(Job &job)
 		return;
 	}
 
+	m_client = newClient(job.blogId);
+	if (!m_client) {
+		fail(job, kNoPassword);
+		pump();
+		return;
+	}
+
 	m_activeId = job.id;
 	job.state = State::Uploading;
 	job.retryAtMs = 0;
@@ -457,14 +626,10 @@ void UploadController::begin(Job &job)
 	m_rateStartBytes = job.resume.offset;
 	changed(job.id);
 
-	const QByteArray userAgent = QByteArrayLiteral("obs-videopress/") + PLUGIN_VERSION;
-	m_client = new JetpackSiteClient(&m_network, {site->siteUrl, site->username, password, site->apiRoot}, this);
-	m_client->setUserAgent(userAgent);
-
 	videopress::TusUploadOptions options = m_uploadDefaults;
 	options.filePath = job.path;
 	options.blogId = job.blogId;
-	options.userAgent = userAgent;
+	options.userAgent = kUserAgent;
 	options.extraMetadata = {{"title", job.title}};
 	m_upload = new TusUpload(&m_network, options, m_client->tokenProvider(), job.resume, this);
 
@@ -494,6 +659,7 @@ void UploadController::begin(Job &job)
 		if (Job *j = find(id)) {
 			j->state = State::Done;
 			j->guid = result.guid;
+			j->mediaId = result.mediaId;
 			j->bytesSent = j->bytesTotal;
 			j->uploadedAt = QDateTime::currentDateTime();
 			j->processing = Processing::Processing;
@@ -502,6 +668,7 @@ void UploadController::begin(Job &job)
 			changed(id);
 			if (!m_processingPoll.isActive())
 				m_processingPoll.start();
+			sendDetails();
 		}
 		finishActive();
 	});
@@ -580,8 +747,7 @@ void UploadController::pollProcessing()
 
 		QNetworkRequest request(
 			QUrl(QStringLiteral("https://public-api.wordpress.com/rest/v1.1/videos/%1").arg(job.guid)));
-		request.setHeader(QNetworkRequest::UserAgentHeader,
-				  QByteArrayLiteral("obs-videopress/") + PLUGIN_VERSION);
+		request.setHeader(QNetworkRequest::UserAgentHeader, kUserAgent);
 		request.setTransferTimeout(15000);
 		QNetworkReply *reply = m_network.get(request);
 		const int id = job.id;
@@ -591,7 +757,7 @@ void UploadController::pollProcessing()
 			if (!j || j->processing != Processing::Processing)
 				return;
 			const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-			if (status == 403 || status == 404) {
+			if (status == 401 || status == 403 || status == 404) {
 				// Private video or site: the public endpoint can't tell us. Stop asking.
 				j->processing = Processing::Unknown;
 				changed(id);

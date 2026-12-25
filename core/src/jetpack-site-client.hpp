@@ -5,6 +5,7 @@
 
 #include "api-error.hpp"
 #include "tus-upload.hpp"
+#include "video-details.hpp"
 
 #include <QJsonObject>
 #include <QList>
@@ -64,6 +65,7 @@ class JetpackSiteClient : public QObject {
 public:
 	using ProbeCallback = std::function<void(const SiteProbe &result, const ApiError &error)>;
 	using VerifyCallback = std::function<void(const SiteVerification &result, const ApiError &error)>;
+	using UpdateCallback = std::function<void(const ApiError &error)>;
 	using TokenCallback = std::function<void(const QString &token, qint64 blogId, const ApiError &error)>;
 
 	JetpackSiteClient(QNetworkAccessManager *network, SiteCredentials credentials, QObject *parent = nullptr);
@@ -94,6 +96,8 @@ public:
 	// connection and VideoPress all work, and returns the WordPress.com blog id.
 	void verify(VerifyCallback callback);
 	void mintUploadToken(TokenCallback callback);
+	// Changes an uploaded video. Fails with a retryable error while the site is still adding it.
+	void updateVideo(const VideoUpdate &update, UpdateCallback callback);
 
 	// Adapter for TusUpload.
 	UploadTokenProvider tokenProvider();
@@ -107,7 +111,7 @@ private:
 	QNetworkRequest baseRequest(const QUrl &url) const;
 	QNetworkRequest request(const QString &route, const QUrlQuery &extraQuery) const;
 	void get(const QString &route, const QUrlQuery &query, std::function<void(QNetworkReply *)> done);
-	void post(const QString &route, std::function<void(QNetworkReply *)> done);
+	void post(const QString &route, const QJsonObject &body, std::function<void(QNetworkReply *)> done);
 	void track(QNetworkReply *reply, std::function<void(QNetworkReply *)> done);
 
 	QNetworkAccessManager *m_network;

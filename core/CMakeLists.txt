@@ -45,6 +45,7 @@ target_sources(
     src/title-template.hpp
     src/tus-upload.hpp
     src/upload-queue-store.hpp
+    src/video-details.hpp
 )
 target_include_directories(videopress-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(videopress-core PUBLIC Qt6::Core Qt6::Network)

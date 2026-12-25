@@ -9,6 +9,8 @@
 #include <settings-store.hpp>
 
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -59,12 +61,17 @@ private:
 	QHash<QByteArray, qint64> m_lengths;
 	int m_created = 0;
 	std::function<std::optional<MockResponse>(const MockRequest &)> m_intercept;
+	QList<QJsonObject> m_updates; // details the site accepted
 
 	MockResponse handle(const MockRequest &request)
 	{
 		if (m_intercept) {
 			if (std::optional<MockResponse> response = m_intercept(request))
 				return *response;
+		}
+		if (request.path.contains("videopress/meta")) {
+			m_updates.append(QJsonDocument::fromJson(request.body).object());
+			return MockResponse{200, {}, "{\"code\":\"success\"}"};
 		}
 		if (request.path.contains("upload-jwt")) {
 			const qint64 blogId = request.path.startsWith("/other") ? kOtherBlogId : kBlogId;
@@ -96,7 +103,8 @@ private:
 		response.withHeader("Upload-Offset", QByteArray::number(m_uploaded[key].size()))
 			.withHeader("x-videopress-upload-key-token", "token");
 		if (m_uploaded[key].size() == m_lengths[key])
-			response.withHeader("x-videopress-upload-guid", "guid" + key);
+			response.withHeader("x-videopress-upload-guid", "guid" + key)
+				.withHeader("x-videopress-upload-media-id", "7");
 		return response;
 	}
 
@@ -136,6 +144,7 @@ private slots:
 		m_uploaded.clear();
 		m_lengths.clear();
 		m_created = 0;
+		m_updates.clear();
 		m_intercept = nullptr;
 		m_server = std::make_unique<MockHttpServer>();
 		QVERIFY(m_server->listen());
@@ -349,6 +358,129 @@ private slots:
 		QCOMPARE(stateOf(id), State::Uploading);
 		m_queue->setSpeedLimit(0);
 		QTRY_COMPARE_WITH_TIMEOUT(stateOf(id), State::Done, 2000);
+	}
+
+	void sendsTheDetailsAfterTheUpload()
+	{
+		startSession();
+		const int id = m_queue->add(writeFile("video"), QStringLiteral("Take"), kBlogId, false);
+		m_queue->setDetails(id, {QStringLiteral("New title"), QStringLiteral("About it"), Privacy::Private});
+		QVERIFY(m_updates.isEmpty());
+		// The first attempts come before the site has added the video.
+		int early = 0;
+		m_intercept = [&](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.path.contains("videopress/meta") && early < 2) {
+				++early;
+				return MockResponse{500, {}, "{\"code\":\"error\",\"message\":\"Not yet.\"}"};
+			}
+			return std::nullopt;
+		};
+		m_queue->start(id, kBlogId);
+		QTRY_COMPARE(m_updates.size(), 1);
+		QTRY_COMPARE(only().unsentDetails, 0);
+		QCOMPARE(early, 2);
+		// The title went with the upload.
+		const QJsonObject expected{{QStringLiteral("id"), 7},
+					   {QStringLiteral("guid"), QStringLiteral("guidkey1")},
+					   {QStringLiteral("description"), QStringLiteral("About it")},
+					   {QStringLiteral("privacy_setting"), 1}};
+		QCOMPARE(m_updates.first(), expected);
+		bool titleSent = false;
+		for (const MockRequest &request : m_server->requests())
+			titleSent = titleSent || request.header("upload-metadata")
+							 .contains("title " + QByteArray("New title").toBase64());
+		QVERIFY(titleSent);
+	}
+
+	void sendsATitleChangedDuringTheUpload()
+	{
+		startSession();
+		m_queue->setSpeedLimit(2000);
+		const int id = m_queue->add(writeFile(QByteArray(3500, 'v')), QStringLiteral("Take"), kBlogId, true);
+		QTRY_VERIFY(m_queue->job(id)->bytesSent > 1000);
+		// The site is fixed by now.
+		m_queue->setDetails(id, {QStringLiteral("Better"), {}, Privacy::SiteDefault}, kOtherBlogId);
+		m_queue->setSpeedLimit(0);
+		QTRY_COMPARE(m_updates.size(), 1);
+		QCOMPARE(m_updates.first().value(QStringLiteral("title")).toString(), QStringLiteral("Better"));
+		QVERIFY(!m_updates.first().contains(QStringLiteral("privacy_setting")));
+		QCOMPARE(only().blogId, kBlogId);
+	}
+
+	void editsAnUploadedVideo()
+	{
+		startSession();
+		const int id = m_queue->add(writeFile("video"), QStringLiteral("Take"), kBlogId, true);
+		QTRY_COMPARE(stateOf(id), State::Done);
+		m_queue->setDetails(id, {QStringLiteral("Take"), {}, Privacy::SiteDefault});
+		QTest::qWait(100);
+		QVERIFY(m_updates.isEmpty()); // nothing changed
+
+		m_queue->setDetails(id, {QStringLiteral("Take"), {}, Privacy::Private});
+		m_queue->setDetails(id, {QStringLiteral("Take"), {}, Privacy::Public}); // while that is on its way
+		QTRY_COMPARE(only().unsentDetails, 0);
+		QCOMPARE(m_updates.last().value(QStringLiteral("privacy_setting")).toInt(-1), 0);
+	}
+
+	void saysWhenAVideoIsNotPrivate()
+	{
+		startSession();
+		m_intercept = [](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.path.contains("videopress/meta"))
+				return MockResponse{403, {}, "{\"code\":\"rest_forbidden\",\"message\":\"No.\"}"};
+			return std::nullopt;
+		};
+		const int id = m_queue->add(writeFile("video"), QStringLiteral("Take"), kBlogId, false);
+		m_queue->setDetails(id, {QStringLiteral("Take"), {}, Privacy::Private});
+		m_queue->start(id, kBlogId);
+		QTRY_VERIFY(!only().message.isEmpty());
+		QCOMPARE(stateOf(id), State::Done);
+		QVERIFY2(only().message.contains(QStringLiteral("not set to private")), qPrintable(only().message));
+
+		m_intercept = nullptr;
+		m_queue->retryDetails(id);
+		QTRY_COMPARE(only().unsentDetails, 0);
+		QVERIFY(only().message.isEmpty());
+	}
+
+	void sendsTheDetailsAfterARestart()
+	{
+		startSession();
+		m_queue->setRetryDelay([](int) { return 60000; });
+		int attempts = 0;
+		m_intercept = [&](const MockRequest &request) -> std::optional<MockResponse> {
+			if (!request.path.contains("videopress/meta"))
+				return std::nullopt;
+			++attempts;
+			return MockResponse{503, {}, {}};
+		};
+		const int id = m_queue->add(writeFile("video"), QStringLiteral("Take"), kBlogId, false);
+		m_queue->setDetails(id, {QStringLiteral("Take"), QStringLiteral("About it"), Privacy::Private});
+		m_queue->start(id, kBlogId);
+		QTRY_COMPARE(only().detailsAttempts, 1);
+		m_queue.reset(); // no shutdown()
+		m_intercept = nullptr;
+
+		startSession();
+		QCOMPARE(only().description, QStringLiteral("About it"));
+		QTRY_COMPARE(only().unsentDetails, 0);
+		QCOMPARE(m_updates.size(), 1);
+		QCOMPARE(m_updates.first().value(QStringLiteral("privacy_setting")).toInt(-1), 1);
+	}
+
+	void uploadsToTheSiteChosenForTheVideo()
+	{
+		startSession();
+		const int chosen =
+			m_queue->add(writeFile("one", QStringLiteral("1.mp4")), QStringLiteral("1"), kBlogId, false);
+		const int other =
+			m_queue->add(writeFile("two", QStringLiteral("2.mp4")), QStringLiteral("2"), kBlogId, false);
+		m_queue->setDetails(chosen, {QStringLiteral("1"), {}, Privacy::SiteDefault}, kOtherBlogId);
+		m_queue->startSelected(kBlogId);
+		QTRY_COMPARE(stateOf(other), State::Done);
+		QCOMPARE(stateOf(chosen), State::Done);
+		QCOMPARE(m_queue->job(chosen)->blogId, kOtherBlogId);
+		QCOMPARE(m_queue->job(other)->blogId, kBlogId);
 	}
 
 	void setsAnUnreadableQueueAside()

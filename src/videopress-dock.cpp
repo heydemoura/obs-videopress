@@ -4,6 +4,7 @@
 #include "videopress-dock.hpp"
 
 #include "add-site-dialog.hpp"
+#include "details-dialog.hpp"
 #include "credential-store.hpp"
 #include "dock-widgets.hpp"
 #include "upload-controller.hpp"
@@ -20,9 +21,11 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QInputDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -93,7 +96,12 @@ QFont sectionFont()
 const QString kLegacyTitleTemplate = QStringLiteral("{profile} – {date} {time}");
 const QString kTitleTemplate = QStringLiteral("{date} {time}");
 
-// Offered in the Limits menu; 0 = no limit.
+QString titleTemplate(const ProfileSettings &profile)
+{
+	return profile.titleTemplate == kLegacyTitleTemplate ? kTitleTemplate : profile.titleTemplate;
+}
+
+// Offered in the Options menu; 0 = no limit.
 const QList<int> kSpeedLimitsKBps = {0, 500, 1000, 2000, 5000};
 
 QString uploadStatus(UploadController::Pause pause, int uploads)
@@ -136,11 +144,12 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	  m_emptyList(new QWidget(m_listStack)),
 	  m_emptyIcon(new QLabel(m_emptyList)),
 	  m_emptyTitle(new QLabel(text("VideoPress.List.EmptyTitle"), m_emptyList)),
+	  m_emptyBody(roleLabel(text("VideoPress.List.EmptyBody"), "footer", m_emptyList)),
 	  m_chooseFile(roleButton(text("VideoPress.List.ChooseFile"), "secondary", m_emptyList)),
 	  m_rows(nullptr),
 	  m_dropOverlay(new DropOverlay(&m_theme, m_listFrame)),
 	  m_autoUpload(new SelectBox(&m_theme, nullptr)),
-	  m_limits(roleButton(text("VideoPress.Limits"), "ghostMuted", this)),
+	  m_options(roleButton(text("VideoPress.Options"), "ghostMuted", this)),
 	  m_footerText(roleLabel(QString(), "footer", nullptr)),
 	  m_uploadFrame(nullptr),
 	  m_uploadSelected(roleButton(text("VideoPress.Footer.Upload"), "primary", nullptr)),
@@ -221,11 +230,10 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	auto *emptyIconFrame = new BlueprintFrame(m_emptyIcon, &m_theme, m_emptyList);
 	m_emptyTitle->setFont(DockTheme::headingFont(20, QFont::DemiBold));
 	m_emptyTitle->setAlignment(Qt::AlignCenter);
-	auto *emptyListBody = roleLabel(text("VideoPress.List.EmptyBody"), "footer", m_emptyList);
-	emptyListBody->setWordWrap(true);
-	emptyListBody->setAlignment(Qt::AlignCenter);
+	m_emptyBody->setWordWrap(true);
+	m_emptyBody->setAlignment(Qt::AlignCenter);
 	// A wrapped label centred in a layout only gets its narrow hint; give it the design's width.
-	emptyListBody->setFixedWidth(240);
+	m_emptyBody->setFixedWidth(240);
 	auto *dropHint = roleLabel(text("VideoPress.List.DropHint"), "hint", m_emptyList);
 	dropHint->setAlignment(Qt::AlignCenter);
 	auto *emptyListLayout = new QVBoxLayout(m_emptyList);
@@ -234,7 +242,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	emptyListLayout->addStretch(1);
 	emptyListLayout->addWidget(emptyIconFrame, 0, Qt::AlignHCenter);
 	emptyListLayout->addWidget(m_emptyTitle);
-	emptyListLayout->addWidget(emptyListBody, 0, Qt::AlignHCenter);
+	emptyListLayout->addWidget(m_emptyBody, 0, Qt::AlignHCenter);
 	emptyListLayout->addSpacing(kSpace2 - kSpace3 + kSpace2);
 	emptyListLayout->addWidget(m_chooseFile, 0, Qt::AlignHCenter);
 	emptyListLayout->addWidget(dropHint);
@@ -282,8 +290,8 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	autoRow->setSpacing(8);
 	autoRow->addWidget(m_autoUpload);
 	autoRow->addWidget(autoLabel, 1);
-	m_limits->setParent(footer);
-	autoRow->addWidget(m_limits);
+	m_options->setParent(footer);
+	autoRow->addWidget(m_options);
 
 	m_footerText->setParent(footer);
 	m_footerText->setWordWrap(true);
@@ -322,7 +330,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	connect(m_uploadFile, &QPushButton::clicked, this, &VideoPressDock::chooseFiles);
 	connect(m_chooseFile, &QPushButton::clicked, this, &VideoPressDock::chooseFiles);
 	connect(m_autoUpload, &SelectBox::toggled, this, &VideoPressDock::setAutoUpload);
-	connect(m_limits, &QPushButton::clicked, this, &VideoPressDock::showLimitsMenu);
+	connect(m_options, &QPushButton::clicked, this, &VideoPressDock::showOptionsMenu);
 	connect(m_uploadSelected, &QPushButton::clicked, this, [this] { m_uploads->startSelected(activeBlogId()); });
 	connect(m_cancelAll, &QPushButton::clicked, m_uploads, &UploadController::cancelAll);
 
@@ -414,10 +422,7 @@ QString VideoPressDock::titleFor(const QString &path) const
 	const QFileInfo info(path);
 	context.recordedAt = info.lastModified();
 	context.fileBaseName = info.completeBaseName();
-	QString templ = m_settings->profile(context.profile).titleTemplate;
-	if (templ == kLegacyTitleTemplate)
-		templ = kTitleTemplate;
-	return videopress::renderTitle(templ, context);
+	return videopress::renderTitle(titleTemplate(m_settings->profile(context.profile)), context);
 }
 
 void VideoPressDock::reloadProfile()
@@ -427,6 +432,9 @@ void VideoPressDock::reloadProfile()
 		const QSignalBlocker blocker(m_autoUpload);
 		m_autoUpload->setChecked(profile.afterRecording == videopress::AfterRecording::Upload);
 	}
+	m_emptyBody->setText(text(profile.afterRecording == videopress::AfterRecording::Nothing
+					  ? "VideoPress.List.EmptyBodyIgnored"
+					  : "VideoPress.List.EmptyBody"));
 	m_uploads->setSpeedLimit(qint64(profile.uploadLimitKBps) * 1000);
 	refreshSites();
 }
@@ -463,6 +471,8 @@ void VideoPressDock::selectSite(qint64 blogId)
 	m_settings->touchRecentBlog(blogId);
 	m_saveSettings();
 	refreshSites();
+	for (const UploadController::Job &job : m_uploads->jobs())
+		updateRow(job.id); // whether a video goes to another site
 }
 
 void VideoPressDock::showSiteMenu()
@@ -536,16 +546,49 @@ void VideoPressDock::changeProfile(const std::function<void(ProfileSettings &)> 
 
 void VideoPressDock::setAutoUpload(bool enabled)
 {
-	changeProfile([enabled](ProfileSettings &profile) {
-		profile.afterRecording = enabled ? videopress::AfterRecording::Upload : videopress::AfterRecording::Ask;
+	setAfterRecording(enabled ? videopress::AfterRecording::Upload : videopress::AfterRecording::Ask);
+}
+
+void VideoPressDock::setAfterRecording(videopress::AfterRecording choice)
+{
+	changeProfile([choice](ProfileSettings &profile) { profile.afterRecording = choice; });
+	reloadProfile();
+}
+
+void VideoPressDock::askForTitleTemplate()
+{
+	bool accepted = false;
+	const QString entered = QInputDialog::getText(this, text("VideoPress.TitleTemplate.Title"),
+						      text("VideoPress.TitleTemplate.Label"), QLineEdit::Normal,
+						      titleTemplate(m_settings->profile(currentProfile())), &accepted)
+					.trimmed();
+	if (!accepted)
+		return;
+	changeProfile([&entered](ProfileSettings &profile) {
+		profile.titleTemplate = entered.isEmpty() ? kTitleTemplate : entered;
 	});
 }
 
-void VideoPressDock::showLimitsMenu()
+void VideoPressDock::showOptionsMenu()
 {
 	const ProfileSettings profile = m_settings->profile(currentProfile());
 	QMenu menu(this);
-	menu.setObjectName(QStringLiteral("vpLimitsMenu"));
+	menu.setObjectName(QStringLiteral("vpOptionsMenu"));
+
+	menu.addSection(text("VideoPress.AfterRecording"));
+	auto *afterGroup = new QActionGroup(&menu);
+	const auto addAfter = [&](const char *label, videopress::AfterRecording choice) {
+		QAction *action = afterGroup->addAction(menu.addAction(text(label)));
+		action->setCheckable(true);
+		action->setChecked(profile.afterRecording == choice);
+		connect(action, &QAction::triggered, this, [this, choice] { setAfterRecording(choice); });
+	};
+	addAfter("VideoPress.AfterRecording.Ask", videopress::AfterRecording::Ask);
+	addAfter("VideoPress.AfterRecording.Upload", videopress::AfterRecording::Upload);
+	addAfter("VideoPress.AfterRecording.Nothing", videopress::AfterRecording::Nothing);
+	connect(menu.addAction(text("VideoPress.TitleTemplate")), &QAction::triggered, this,
+		&VideoPressDock::askForTitleTemplate);
+	menu.addSection(text("VideoPress.Limits.Uploads"));
 
 	const auto addPause = [&](const char *label, bool ProfileSettings::*option) {
 		QAction *action = menu.addAction(text(label));
@@ -576,14 +619,17 @@ void VideoPressDock::showLimitsMenu()
 			m_uploads->setSpeedLimit(qint64(limit) * 1000);
 		});
 	}
-	menu.exec(m_limits->mapToGlobal(QPoint(0, m_limits->height())));
+	menu.exec(m_options->mapToGlobal(QPoint(0, m_options->height())));
 }
 
 // — Adding recordings and files ——————————————————————————————————————————
 
 void VideoPressDock::handleRecording(const QString &path, qint64 durationMs, const QString &resolutionLabel)
 {
-	const bool upload = m_settings->profile(currentProfile()).afterRecording == videopress::AfterRecording::Upload;
+	const videopress::AfterRecording after = m_settings->profile(currentProfile()).afterRecording;
+	if (after == videopress::AfterRecording::Nothing)
+		return;
+	const bool upload = after == videopress::AfterRecording::Upload;
 	const qint64 blogId = activeBlogId();
 	UploadController::Source source;
 	source.fromRecording = true;
@@ -687,7 +733,10 @@ void VideoPressDock::addRow(int jobId)
 	connect(row, &RecordingRow::cancelClicked, this, [this, jobId] { m_uploads->cancel(jobId); });
 	connect(row, &RecordingRow::retryClicked, this, [this, jobId] {
 		const UploadController::Job *job = m_uploads->job(jobId);
-		m_uploads->start(jobId, job && job->blogId > 0 ? job->blogId : activeBlogId());
+		if (job && job->state == UploadController::State::Done)
+			m_uploads->retryDetails(jobId);
+		else
+			m_uploads->start(jobId, job && job->blogId > 0 ? job->blogId : activeBlogId());
 	});
 	connect(row, &RecordingRow::copyLinkClicked, this, [this, jobId] {
 		if (const UploadController::Job *job = m_uploads->job(jobId))
@@ -697,6 +746,8 @@ void VideoPressDock::addRow(int jobId)
 		if (const UploadController::Job *job = m_uploads->job(jobId))
 			QDesktopServices::openUrl(QUrl(dock_format::videoUrl(job->guid)));
 	});
+	connect(row, &RecordingRow::editRequested, this, [this, jobId] { editDetails(jobId); });
+	connect(row, &RecordingRow::deleteFileRequested, this, [this, jobId] { deleteFile(jobId); });
 	connect(row, &RecordingRow::removeRequested, this, [this, jobId] { m_uploads->remove(jobId); });
 	connect(row, &RecordingRow::showFileRequested, this, [this, jobId] {
 		if (const UploadController::Job *job = m_uploads->job(jobId))
@@ -706,6 +757,61 @@ void VideoPressDock::addRow(int jobId)
 	updateRow(jobId);
 }
 
+void VideoPressDock::editDetails(int jobId)
+{
+	const UploadController::Job *job = m_uploads->job(jobId);
+	if (!job)
+		return;
+	if (DetailsDialog *open = m_detailsDialogs.value(jobId)) {
+		open->raise();
+		open->activateWindow();
+		return;
+	}
+	const bool ownSite = job->blogChosen || !UploadController::isSelectable(*job);
+	auto *dialog =
+		new DetailsDialog(&m_theme, *job, m_settings->sites(), ownSite ? job->blogId : activeBlogId(), this);
+	m_detailsDialogs.insert(jobId, dialog);
+	connect(dialog, &DetailsDialog::saved, this,
+		[this, jobId](const videopress::VideoDetails &details, qint64 blogId, bool upload) {
+			m_uploads->setDetails(jobId, details, blogId);
+			const UploadController::Job *saved = m_uploads->job(jobId);
+			if (upload && saved)
+				m_uploads->start(jobId, saved->blogChosen ? saved->blogId : activeBlogId());
+		});
+	dialog->show();
+}
+
+void VideoPressDock::deleteFile(int jobId)
+{
+	const UploadController::Job *job = m_uploads->job(jobId);
+	if (!job)
+		return;
+	const QString path = job->path;
+	const bool done = job->state == UploadController::State::Done;
+	QMessageBox box(QMessageBox::Warning, text("VideoPress.DeleteFile.Title"),
+			text(done ? "VideoPress.DeleteFile.Uploaded" : "VideoPress.DeleteFile.NotUploaded")
+				.arg(QFileInfo(path).fileName()),
+			QMessageBox::Cancel, this);
+	box.setTextFormat(Qt::PlainText);
+	QPushButton *confirm = box.addButton(text("VideoPress.DeleteFile.Confirm"), QMessageBox::DestructiveRole);
+	box.setDefaultButton(QMessageBox::Cancel);
+	box.exec();
+	if (box.clickedButton() != confirm)
+		return;
+	// The upload can have started from another window while this one was open.
+	job = m_uploads->job(jobId);
+	if (job && !UploadController::isSelectable(*job) && job->state != UploadController::State::Done)
+		return;
+	if (!QFile::moveToTrash(path)) {
+		QMessageBox::warning(this, text("VideoPress.DeleteFile.Title"),
+				     text("VideoPress.DeleteFile.Failed").arg(QFileInfo(path).fileName()));
+		return;
+	}
+	// An uploaded video stays in the list for its link.
+	if (job && job->state != UploadController::State::Done)
+		m_uploads->remove(jobId);
+}
+
 void VideoPressDock::updateRow(int jobId)
 {
 	RecordingRow *row = m_rowWidgets.value(jobId);
@@ -713,6 +819,11 @@ void VideoPressDock::updateRow(int jobId)
 	if (!row || !job)
 		return;
 	row->setJob(*job);
+	const SiteEntry *site = job->blogChosen && job->blogId != activeBlogId() ? m_settings->site(job->blogId)
+										 : nullptr;
+	row->setSiteName(site ? site->name : QString());
+	if (DetailsDialog *dialog = m_detailsDialogs.value(jobId))
+		dialog->updateState(*job);
 	if (job->posterUrl.isValid()) {
 		if (m_posters.contains(job->posterUrl))
 			row->setPoster(m_posters.value(job->posterUrl));
@@ -726,6 +837,8 @@ void VideoPressDock::removeRow(int jobId)
 {
 	if (RecordingRow *row = m_rowWidgets.take(jobId))
 		row->deleteLater();
+	if (DetailsDialog *dialog = m_detailsDialogs.take(jobId))
+		dialog->close();
 	updateListState();
 }
 
