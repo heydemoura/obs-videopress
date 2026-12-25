@@ -6,9 +6,11 @@
 #include "credential-store.hpp"
 #include "mock-http-server.hpp"
 
+#include <obs-module.h>
 #include <settings-store.hpp>
 
 #include <QFile>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -36,6 +38,25 @@ QString load(const QString &)
 }
 void remove(const QString &) {}
 } // namespace credential_store
+
+// The English texts, as OBS loads them. An unknown key comes back as it is.
+const char *obs_module_text(const char *key)
+{
+	static const QHash<QByteArray, QByteArray> texts = [] {
+		QHash<QByteArray, QByteArray> result;
+		QFile file(QStringLiteral(LOCALE_FILE));
+		if (!file.open(QIODevice::ReadOnly))
+			qFatal("cannot read %s", LOCALE_FILE);
+		for (const QByteArray &line : file.readAll().split('\n')) {
+			const qsizetype equals = line.indexOf('=');
+			if (equals > 0)
+				result.insert(line.left(equals), line.mid(equals + 2, line.size() - equals - 3));
+		}
+		return result;
+	}();
+	const auto it = texts.constFind(key);
+	return it == texts.constEnd() ? key : it->constData();
+}
 
 namespace {
 
