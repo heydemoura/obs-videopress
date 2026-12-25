@@ -7,12 +7,13 @@ An [OBS Studio](https://obsproject.com) plugin that publishes your recordings st
 
 ## What it does
 
-- Connect your WordPress.com account from inside OBS (OAuth in OBS's built-in browser, or
-  your system browser on Linux/Wayland).
+- Connect your sites from inside OBS with a WordPress application password.
 - Pick the site recordings go to, and switch between all your VideoPress-capable sites
   (Jetpack, WordPress.com) from the VideoPress dock. Each OBS profile remembers its own site.
 - When a recording stops, upload it, automatically or after a confirmation. Uploads are
   resumable: they survive network drops and OBS restarts, and they pause while you stream.
+
+How to use it: [user guide](docs/user-guide.md).
 
 ## Building
 
