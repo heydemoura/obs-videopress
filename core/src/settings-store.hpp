@@ -12,6 +12,20 @@ namespace videopress {
 
 enum class AfterRecording { Ask, Upload, Nothing };
 
+// Tells which profile was renamed. OBS's PROFILE_RENAMED event names neither the old nor the
+// new one, and comes after a PROFILE_CHANGED that already made the new name the current one.
+class ProfileTracker {
+public:
+	// The current profile, at startup and on every PROFILE_CHANGED.
+	void setCurrent(const QString &name);
+	// On PROFILE_RENAMED, with the current profile: the name it had before.
+	QString renamedTo(const QString &name);
+
+private:
+	QString m_current;
+	QString m_previous;
+};
+
 // Settings that follow the OBS profile, so a creator can bind "Gaming" to one site and
 // "Podcast" to another.
 struct ProfileSettings {
@@ -63,6 +77,8 @@ public:
 
 	QList<qint64> recentBlogIds() const { return m_recentBlogIds; }
 	void touchRecentBlog(qint64 blogId);
+	// The last used first, then the rest in the order they were added.
+	QList<SiteEntry> sitesByRecentUse() const;
 
 private:
 	QString m_filePath;
