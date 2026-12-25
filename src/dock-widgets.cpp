@@ -227,7 +227,8 @@ void Thumbnail::paintEvent(QPaintEvent *)
 void ElidedLabel::setFullText(const QString &full)
 {
 	m_full = full;
-	setToolTip(full);
+	// Tooltips turn anything that looks like markup into markup, and have no switch for it.
+	setToolTip(Qt::mightBeRichText(full) ? QStringLiteral("<qt>%1</qt>").arg(full.toHtmlEscaped()) : full);
 	setSpokenName(this, full);
 	updateElided();
 }

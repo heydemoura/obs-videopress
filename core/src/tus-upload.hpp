@@ -125,6 +125,8 @@ private:
 
 	bool readResultHeaders(QNetworkReply *reply);
 	QNetworkRequest baseRequest(const QUrl &url, const QString &token) const;
+	// The tokens and the video only go to the server the upload was asked from.
+	bool isOnUploadService(const QUrl &url) const;
 	void setKeyToken(const QString &token);
 	bool keyTokenNeedsRefresh() const;
 	void track(QNetworkReply *reply);
