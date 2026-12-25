@@ -460,7 +460,7 @@ void VideoPressDock::refreshSites()
 	const QList<SiteEntry> sites = m_settings->sites();
 	const bool hasSites = !sites.isEmpty();
 	if (hasSites && activeBlogId() == 0)
-		selectSite(sites.first().blogId); // first site added becomes the active one
+		selectSite(sites.first().blogId, false); // first site added becomes the active one
 
 	m_sitesEmpty->setVisible(!hasSites);
 	m_siteField->setVisible(hasSites);
@@ -477,7 +477,7 @@ void VideoPressDock::refreshSites()
 	updateFooter();
 }
 
-void VideoPressDock::selectSite(qint64 blogId)
+void VideoPressDock::selectSite(qint64 blogId, bool picked)
 {
 	if (!m_settings->site(blogId))
 		return;
@@ -485,7 +485,8 @@ void VideoPressDock::selectSite(qint64 blogId)
 	ProfileSettings profile = m_settings->profile(profileName);
 	profile.activeBlogId = blogId;
 	m_settings->setProfile(profileName, profile);
-	m_settings->touchRecentBlog(blogId);
+	if (picked)
+		m_settings->touchRecentBlog(blogId);
 	m_saveSettings();
 	refreshSites();
 	for (const UploadController::Job &job : m_uploads->jobs())
@@ -497,7 +498,7 @@ void VideoPressDock::showSiteMenu()
 	QMenu menu(this);
 	menu.setObjectName(QStringLiteral("vpSiteMenu"));
 	const qint64 active = activeBlogId();
-	for (const SiteEntry &site : m_settings->sites()) {
+	for (const SiteEntry &site : m_settings->sitesByRecentUse()) {
 		QAction *action = menu.addAction(QStringLiteral("%1   %2").arg(site.name, site.siteUrl.host()));
 		action->setCheckable(true);
 		action->setChecked(site.blogId == active);

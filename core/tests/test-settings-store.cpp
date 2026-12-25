@@ -95,6 +95,47 @@ private slots:
 		QCOMPARE(store.profile(QStringLiteral("Old")).activeBlogId, qint64(0));
 	}
 
+	void renamedProfileKeepsItsSettings()
+	{
+		// As OBS renames: PROFILE_CHANGED with the new name first, which gets
+		// defaults, and PROFILE_RENAMED after it.
+		SettingsStore store(path());
+		ProfileSettings settings;
+		settings.activeBlogId = 7;
+		store.setProfile(QStringLiteral("Gaming"), settings);
+		settings.activeBlogId = 8;
+		store.setProfile(QStringLiteral("Other"), settings);
+
+		videopress::ProfileTracker tracker;
+		tracker.setCurrent(QStringLiteral("Other"));
+		tracker.setCurrent(QStringLiteral("Gaming"));
+		tracker.setCurrent(QStringLiteral("Stream"));
+		store.setProfile(QStringLiteral("Stream"), ProfileSettings());
+		store.renameProfile(tracker.renamedTo(QStringLiteral("Stream")), QStringLiteral("Stream"));
+		QCOMPARE(store.profile(QStringLiteral("Stream")).activeBlogId, qint64(7));
+		QCOMPARE(store.profile(QStringLiteral("Other")).activeBlogId, qint64(8));
+
+		// And without a PROFILE_CHANGED before it.
+		QCOMPARE(tracker.renamedTo(QStringLiteral("Live")), QStringLiteral("Stream"));
+	}
+
+	void listsTheLastUsedSitesFirst()
+	{
+		SettingsStore store(path());
+		for (qint64 id = 1; id <= 4; ++id) {
+			SiteEntry site;
+			site.blogId = id;
+			store.upsertSite(site);
+		}
+		store.touchRecentBlog(2);
+		store.touchRecentBlog(9); // not in the list any more
+		store.touchRecentBlog(3);
+		QList<qint64> order;
+		for (const SiteEntry &site : store.sitesByRecentUse())
+			order.append(site.blogId);
+		QCOMPARE(order, QList<qint64>({3, 2, 1, 4}));
+	}
+
 	void recentBlogsAreCappedAndDeduplicated()
 	{
 		SettingsStore store(path());
