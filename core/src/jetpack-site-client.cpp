@@ -31,6 +31,16 @@ bool isLocalHost(const QString &host)
 	       host.endsWith(QLatin1String(".test"));
 }
 
+// The address to use for `url`, which the site or a file named: always https:// (application
+// passwords are sent with every request), and without a user name or password of its own.
+QUrl secured(QUrl url)
+{
+	if (url.scheme() == QLatin1String("http") && !isLocalHost(url.host()))
+		url.setScheme(QStringLiteral("https"));
+	url.setUserInfo(QString());
+	return url;
+}
+
 constexpr const char *kWordPressComApiHost = "public-api.wordpress.com";
 
 // What came back instead of REST API JSON, in words a user can act on.
@@ -98,6 +108,8 @@ QUrl JetpackSiteClient::normalizeSiteUrl(const QString &input, QString *error)
 		return QUrl();
 	}
 
+	// "https://user:password@example.com" would end up in the settings file and the log.
+	url.setUserInfo(QString());
 	url.setQuery(QString());
 	url.setFragment(QString());
 	QString path = url.path();
@@ -128,7 +140,8 @@ QUrl JetpackSiteClient::apiRootFromLinkHeader(const QByteArray &linkHeader, cons
 	if (!match.hasMatch())
 		return QUrl();
 	const QUrl url = base.resolved(QUrl(match.captured(1)));
-	return url.isValid() ? url : QUrl();
+	// Sites behind a proxy often advertise http:// although they serve https://.
+	return url.isValid() ? secured(url) : QUrl();
 }
 
 QUrl JetpackSiteClient::routeUrl(const QUrl &apiRoot, const QString &route, const QUrlQuery &extraQuery)
@@ -191,7 +204,7 @@ QNetworkRequest JetpackSiteClient::request(const QString &route, const QUrlQuery
 		root.setQuery(QStringLiteral("rest_route=/"));
 	}
 
-	QNetworkRequest req = baseRequest(routeUrl(root, route, extraQuery));
+	QNetworkRequest req = baseRequest(routeUrl(secured(root), route, extraQuery));
 	if (!m_credentials.username.isEmpty()) {
 		const QByteArray basic =
 			(m_credentials.username + QLatin1Char(':') + m_credentials.applicationPassword).toUtf8();
@@ -243,10 +256,8 @@ void JetpackSiteClient::probeSite(const QUrl &siteUrl, int redirectsLeft, ProbeC
 			// e.g. example.wordpress.com -> its custom domain. No credentials are sent while
 			// probing, so following is safe; WordPress.com may redirect to http://, so ask
 			// for https:// to keep application passwords off plain HTTP.
-			QUrl target = reply->url().resolved(
-				reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
-			if (target.scheme() == QLatin1String("http") && !isLocalHost(target.host()))
-				target.setScheme(QStringLiteral("https"));
+			const QUrl target = secured(reply->url().resolved(
+				reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl()));
 			QString ignored;
 			const QUrl next = normalizeSiteUrl(target.toString(), &ignored);
 			if (next.isValid() && next != siteUrl) {

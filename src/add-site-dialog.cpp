@@ -38,11 +38,12 @@ QLabel *wrappingLabel(QWidget *parent)
 	return label;
 }
 
-// Failures go to the OBS log so they can be diagnosed later. Never log credentials.
+// Failures go to the OBS log so they can be diagnosed later. Never log credentials, and keep
+// what a server said on one line, so it can't pass for a log line of its own.
 void logFailure(const QUrl &siteUrl, const QString &step, const QString &message)
 {
 	obs_log(LOG_WARNING, "add site %s (%s) failed: %s", siteUrl.host().toUtf8().constData(),
-		step.toUtf8().constData(), message.toUtf8().constData());
+		step.toUtf8().constData(), message.simplified().toUtf8().constData());
 }
 
 QString describe(const ApiError &error)
