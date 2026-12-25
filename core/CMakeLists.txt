@@ -34,6 +34,7 @@ target_sources(
     src/settings-store.cpp
     src/title-template.cpp
     src/tus-upload.cpp
+    src/upload-queue-store.cpp
   PUBLIC
     src/api-error.hpp
     src/jetpack-site-client.hpp
@@ -41,6 +42,7 @@ target_sources(
     src/settings-store.hpp
     src/title-template.hpp
     src/tus-upload.hpp
+    src/upload-queue-store.hpp
 )
 target_include_directories(videopress-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(videopress-core PUBLIC Qt6::Core Qt6::Network)
