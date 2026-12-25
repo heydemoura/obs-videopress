@@ -19,6 +19,8 @@ struct ProfileSettings {
 	AfterRecording afterRecording = AfterRecording::Ask;
 	QString titleTemplate = QStringLiteral("{profile} – {date} {time}");
 	bool pauseWhileStreaming = true;
+	bool pauseWhileRecording = false;
+	int uploadLimitKBps = 0; // 0 = no limit
 
 	bool operator==(const ProfileSettings &other) const;
 };

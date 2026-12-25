@@ -43,6 +43,9 @@ public:
 	// After Done: VideoPress transcodes the video before it can play everywhere.
 	enum class Processing { Unknown, Processing, Ready };
 
+	// What the user is doing that uploads should not get in the way of.
+	enum class Pause { None, Streaming, Recording };
+
 	using Source = UploadSource;
 
 	struct Job {
@@ -91,8 +94,10 @@ public:
 	void cancelAll();
 	void remove(int id);
 	void setSelected(int id, bool selected);
-	void setPaused(bool paused);
-	bool isPaused() const { return m_paused; }
+	// Stops the running upload too; it continues from its last finished chunk.
+	void setPause(Pause pause);
+	Pause pause() const { return m_pause; }
+	void setSpeedLimit(qint64 bytesPerSecond); // 0 = no limit
 
 	const Job *job(int id) const;
 	const QList<Job> &jobs() const { return m_jobs; }
@@ -114,7 +119,7 @@ signals:
 	void jobAdded(int id);
 	void jobChanged(int id);
 	void jobRemoved(int id);
-	void pausedChanged(bool paused);
+	void pauseChanged();
 
 private:
 	Job *find(int id);
@@ -135,7 +140,7 @@ private:
 	QList<Job> m_jobs;
 	int m_nextId = 1;
 	int m_activeId = 0;
-	bool m_paused = false;
+	Pause m_pause = Pause::None;
 	bool m_restored = false;
 	bool m_shutdown = false;
 	QPointer<videopress::TusUpload> m_upload;

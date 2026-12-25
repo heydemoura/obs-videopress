@@ -5,6 +5,8 @@
 
 #include "dock-theme.hpp"
 
+#include <settings-store.hpp>
+
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QPixmap>
@@ -44,6 +46,11 @@ public:
 
 	UploadController *uploads() const { return m_uploads; }
 
+signals:
+	// The profile's pause options changed.
+	void pauseOptionsChanged();
+
+public:
 	// A finished recording: upload it now or list it ticked, per the profile setting.
 	void handleRecording(const QString &path, qint64 durationMs, const QString &resolutionLabel);
 	// The OBS profile changed: show that profile's site and options.
@@ -74,6 +81,8 @@ private:
 	void chooseFiles();
 	void uploadFiles(const QStringList &paths);
 	void setAutoUpload(bool enabled);
+	void showLimitsMenu();
+	void changeProfile(const std::function<void(videopress::ProfileSettings &)> &change);
 
 	void addRow(int jobId);
 	void updateRow(int jobId);
@@ -123,6 +132,7 @@ private:
 	// Footer
 	SelectBox *m_autoUpload;
 	QLabel *m_autoLabel = nullptr;
+	QPushButton *m_limits;
 	QLabel *m_footerText;
 	BlueprintFrame *m_uploadFrame;
 	QPushButton *m_uploadSelected;

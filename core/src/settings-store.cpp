@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <utility>
 
 namespace videopress {
@@ -46,6 +47,8 @@ QJsonObject profileToJson(const ProfileSettings &settings)
 	obj.insert(QLatin1String("after_recording"), afterRecordingToString(settings.afterRecording));
 	obj.insert(QLatin1String("title_template"), settings.titleTemplate);
 	obj.insert(QLatin1String("pause_while_streaming"), settings.pauseWhileStreaming);
+	obj.insert(QLatin1String("pause_while_recording"), settings.pauseWhileRecording);
+	obj.insert(QLatin1String("upload_limit_kbps"), settings.uploadLimitKBps);
 	return obj;
 }
 
@@ -57,6 +60,8 @@ ProfileSettings profileFromJson(const QJsonObject &obj)
 	if (obj.contains(QLatin1String("title_template")))
 		settings.titleTemplate = obj.value(QLatin1String("title_template")).toString();
 	settings.pauseWhileStreaming = obj.value(QLatin1String("pause_while_streaming")).toBool(true);
+	settings.pauseWhileRecording = obj.value(QLatin1String("pause_while_recording")).toBool(false);
+	settings.uploadLimitKBps = std::max(0, obj.value(QLatin1String("upload_limit_kbps")).toInt());
 	return settings;
 }
 
@@ -94,7 +99,8 @@ bool SiteEntry::operator==(const SiteEntry &other) const
 bool ProfileSettings::operator==(const ProfileSettings &other) const
 {
 	return activeBlogId == other.activeBlogId && afterRecording == other.afterRecording &&
-	       titleTemplate == other.titleTemplate && pauseWhileStreaming == other.pauseWhileStreaming;
+	       titleTemplate == other.titleTemplate && pauseWhileStreaming == other.pauseWhileStreaming &&
+	       pauseWhileRecording == other.pauseWhileRecording && uploadLimitKBps == other.uploadLimitKBps;
 }
 
 SettingsStore::SettingsStore(QString filePath) : m_filePath(std::move(filePath)) {}

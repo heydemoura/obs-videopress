@@ -362,14 +362,31 @@ void UploadController::setSelected(int id, bool selected)
 	changed(id);
 }
 
-void UploadController::setPaused(bool paused)
+void UploadController::setPause(Pause pause)
 {
-	if (m_paused == paused)
+	if (m_pause == pause)
 		return;
-	m_paused = paused;
-	emit pausedChanged(paused);
-	if (!m_paused)
-		pump();
+	m_pause = pause;
+	if (m_pause != Pause::None && m_activeId) {
+		delete m_upload; // silent, unlike cancel()
+		delete m_client;
+		const int id = m_activeId;
+		m_activeId = 0;
+		if (Job *job = find(id)) {
+			job->state = State::Queued;
+			job->bytesSent = job->resume.offset;
+			changed(id);
+		}
+	}
+	emit pauseChanged();
+	pump();
+}
+
+void UploadController::setSpeedLimit(qint64 bytesPerSecond)
+{
+	m_uploadDefaults.maxBytesPerSecond = bytesPerSecond;
+	if (m_upload)
+		m_upload->setMaxBytesPerSecond(bytesPerSecond);
 }
 
 const UploadController::Job *UploadController::job(int id) const
@@ -392,8 +409,7 @@ UploadController::Job *UploadController::find(int id)
 
 void UploadController::pump()
 {
-	// Uploads already running are not interrupted by a pause; new ones wait.
-	if (m_activeId || m_paused || m_shutdown)
+	if (m_activeId || m_pause != Pause::None || m_shutdown)
 		return;
 	// A job waiting for its retry does not hold up the ones behind it.
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();

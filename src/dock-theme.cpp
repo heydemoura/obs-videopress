@@ -228,7 +228,7 @@ QString DockTheme::styleSheet() const
 #vpDock QScrollBar::add-line:vertical, #vpDock QScrollBar::sub-line:vertical { height: 0; }
 #vpDock QScrollBar::add-page:vertical, #vpDock QScrollBar::sub-page:vertical { background: transparent; }
 
-QMenu#vpSiteMenu { font-family: "%body"; font-size: 13px; }
+QMenu#vpSiteMenu, QMenu#vpLimitsMenu { font-family: "%body"; font-size: 13px; }
 )");
 
 	QColor inputHover = text;
