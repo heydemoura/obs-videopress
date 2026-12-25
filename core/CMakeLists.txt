@@ -29,6 +29,7 @@ target_sources(
   videopress-core
   PRIVATE
     src/api-error.cpp
+    src/auto-remux.cpp
     src/jetpack-site-client.cpp
     src/oauth.cpp
     src/settings-store.cpp
@@ -39,6 +40,7 @@ target_sources(
     src/upload-queue-store.cpp
   PUBLIC
     src/api-error.hpp
+    src/auto-remux.hpp
     src/jetpack-site-client.hpp
     src/oauth.hpp
     src/settings-store.hpp

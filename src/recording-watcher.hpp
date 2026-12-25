@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <auto-remux.hpp>
 #include <obs-frontend-api.h>
 #include <obs.h>
 
@@ -18,9 +19,9 @@ class QTimer;
 //   names the file.
 // - With automatic file splitting, each finished part is announced only by the recording
 //   output's file_changed(string next_file) signal. There is no frontend event for it.
-// - "Automatically remux to mp4" starts *after* RECORDING_STOPPED and has no completion
-//   event, so for MKV/FLV/TS sources we wait for the remuxed sibling before giving up and
-//   using the original.
+// - "Automatically remux to mp4" starts *after* RECORDING_STOPPED, or after file_changed for
+//   a part of a split recording. It has no completion event, so for MKV/FLV/TS sources we
+//   wait for the remuxed sibling before giving up and using the original.
 class RecordingWatcher : public QObject {
 	Q_OBJECT
 
@@ -52,13 +53,14 @@ private:
 
 	void connectOutput();
 	void disconnectOutput();
-	void enqueue(const QString &path, bool recordingEnded, qint64 durationMs);
+	void enqueue(const QString &path, qint64 durationMs);
 	void poll();
 
 	obs_output_t *m_output = nullptr;
 	QString m_currentPath;
 	qint64 m_segmentStartedMs = 0; // when the current file started
 	QString m_resolutionLabel;
+	videopress::AutoRemuxSettings m_remux; // of the current recording
 	QHash<QString, PendingFile> m_pending;
 	QTimer *m_pollTimer;
 };
