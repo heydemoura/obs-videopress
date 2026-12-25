@@ -4,6 +4,7 @@
 #pragma once
 
 #include <api-error.hpp>
+#include <threaded-upload.hpp>
 #include <tus-upload.hpp>
 #include <upload-queue-store.hpp>
 
@@ -12,15 +13,14 @@
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
-#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
 
 #include <functional>
+#include <optional>
 
 namespace videopress {
-class JetpackSiteClient;
 class SettingsStore;
 } // namespace videopress
 
@@ -32,7 +32,7 @@ struct UploadSource {
 };
 
 // Upload queue: one upload at a time, saved to disk after every change so it survives OBS
-// closing or crashing. An upload keeps its TUS resume state, so it continues where it
+// closing or crashing. The upload itself runs on its own thread. An upload keeps its TUS resume state, so it continues where it
 // stopped instead of starting over. Dropped connections and server errors are retried with
 // growing waits; anything else fails until the user retries. After an upload it polls
 // VideoPress until the video has finished processing.
@@ -141,7 +141,12 @@ private:
 	void changed(int id); // saves the queue and emits jobChanged()
 	void persist();
 	void fail(Job &job, const QString &message);
-	void onUploadFailed(int id, const videopress::ApiError &error);
+	// From the running upload.
+	void onProgress(qint64 sent, qint64 total);
+	void onResumeStateChanged(const videopress::TusResumeState &state);
+	void onUploadFinished(const videopress::TusUploadResult &result);
+	void onUploadFailed(const videopress::ApiError &error);
+	void retryOrFail(Job &job, const videopress::ApiError &error);
 	void pump();
 	void begin(Job &job);
 	void finishActive();
@@ -149,8 +154,7 @@ private:
 	void sendDetails();
 	void sendDetails(Job &job);
 	void onDetailsSent(int id, const videopress::VideoUpdate &update, const videopress::ApiError &error);
-	// nullptr without a saved password.
-	videopress::JetpackSiteClient *newClient(qint64 blogId);
+	std::optional<videopress::SiteCredentials> credentialsFor(qint64 blogId) const; // none without a password
 
 	videopress::SettingsStore *m_settings;
 	videopress::UploadQueueStore m_store;
@@ -163,8 +167,7 @@ private:
 	Pause m_pause = Pause::None;
 	bool m_restored = false;
 	bool m_shutdown = false;
-	QPointer<videopress::TusUpload> m_upload;
-	QPointer<videopress::JetpackSiteClient> m_client;
+	videopress::ThreadedUpload m_upload; // the job with m_activeId
 
 	// Transfer rate of the active upload, for the time-left estimate.
 	QElapsedTimer m_rateClock;

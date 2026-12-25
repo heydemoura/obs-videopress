@@ -16,6 +16,7 @@ foreach(
     test-jetpack-site-client
     test-oauth
     test-settings-store
+    test-threaded-upload
     test-throttled-buffer
     test-tus-upload
     test-upload-queue-store
