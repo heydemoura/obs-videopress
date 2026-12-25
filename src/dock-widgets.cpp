@@ -5,10 +5,13 @@
 
 #include <obs-module.h>
 
+#include <QAccessible>
+#include <QAccessibleWidget>
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -33,6 +36,13 @@ void setRole(QWidget *widget, const char *property, const char *value)
 	widget->setProperty(property, QString::fromLatin1(value));
 	widget->style()->unpolish(widget);
 	widget->style()->polish(widget);
+}
+
+// Screen readers are told about every call, so only pass on real changes.
+void setSpokenName(QWidget *widget, const QString &name)
+{
+	if (widget->accessibleName() != name)
+		widget->setAccessibleName(name);
 }
 
 QColor withAlpha(QColor color, qreal alpha)
@@ -126,9 +136,8 @@ void BlueprintFrame::paintEvent(QPaintEvent *)
 
 // — SelectBox —————————————————————————————————————————————————————————————
 
-SelectBox::SelectBox(const DockTheme *theme, QWidget *parent) : QAbstractButton(parent), m_theme(theme)
+SelectBox::SelectBox(const DockTheme *theme, QWidget *parent) : QCheckBox(parent), m_theme(theme)
 {
-	setCheckable(true);
 	setCursor(Qt::PointingHandCursor);
 	setFixedSize(16, 16);
 	setFocusPolicy(Qt::StrongFocus);
@@ -138,17 +147,19 @@ void SelectBox::paintEvent(QPaintEvent *)
 {
 	QPainter painter(this);
 	painter.setRenderHint(QPainter::Antialiasing, true);
-	const QRectF box = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+	// The focus ring goes around a smaller box, with a gap.
+	const double inset = hasFocus() ? 3 : 0;
+	const QRectF box = QRectF(rect()).adjusted(0.75 + inset, 0.75 + inset, -0.75 - inset, -0.75 - inset);
 	const QColor border = isChecked() ? m_theme->accent : (underMouse() ? m_theme->accent : m_theme->neutral400);
 	painter.setPen(QPen(border, 1.5));
 	painter.setBrush(isChecked() ? m_theme->accent : Qt::transparent);
 	painter.drawRect(box);
 	if (isChecked())
-		paintDockIcon(painter, DockIcon::Check, QRectF(2, 2, 12, 12), m_theme->bg, 3.0);
+		paintDockIcon(painter, DockIcon::Check, box.adjusted(1.25, 1.25, -1.25, -1.25), m_theme->bg, 3.0);
 	if (hasFocus()) {
 		painter.setPen(QPen(m_theme->accent, 1));
 		painter.setBrush(Qt::NoBrush);
-		painter.drawRect(QRectF(rect()).adjusted(-0.5, -0.5, 0.5, 0.5));
+		painter.drawRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
 	}
 }
 
@@ -217,6 +228,7 @@ void ElidedLabel::setFullText(const QString &full)
 {
 	m_full = full;
 	setToolTip(full);
+	setSpokenName(this, full);
 	updateElided();
 }
 
@@ -293,6 +305,37 @@ void DropOverlay::paintEvent(QPaintEvent *)
 			 text("VideoPress.Drop.ToSite").arg(m_site));
 }
 
+// — Accessibility —————————————————————————————————————————————————————————
+
+namespace {
+
+QAccessibleInterface *rowInterface(const QString &className, QObject *object)
+{
+	if (className != QLatin1String("RecordingRow") || !object || !object->isWidgetType())
+		return nullptr;
+	return new QAccessibleWidget(static_cast<QWidget *>(object), QAccessible::ListItem);
+}
+
+} // namespace
+
+void registerRowAccessibility(bool enable)
+{
+	QAccessible::removeFactory(rowInterface); // never twice
+	if (enable)
+		QAccessible::installFactory(rowInterface);
+}
+
+void announce(QWidget *widget, const QString &message)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+	QAccessibleAnnouncementEvent event(widget, message);
+	QAccessible::updateAccessibility(&event);
+#else
+	Q_UNUSED(widget);
+	Q_UNUSED(message);
+#endif
+}
+
 // — RecordingRow ——————————————————————————————————————————————————————————
 
 RecordingRow::RecordingRow(const DockTheme *theme, QWidget *parent)
@@ -316,6 +359,8 @@ RecordingRow::RecordingRow(const DockTheme *theme, QWidget *parent)
 	  m_error(new QLabel(m_errorRow)),
 	  m_retry(new QPushButton(text("VideoPress.Upload.Retry"), m_errorRow))
 {
+	setFocusPolicy(Qt::StrongFocus);
+	setAccessibleDescription(text("VideoPress.Row.Keys"));
 	m_status->setFixedSize(16, 16);
 	m_title->setFont(DockTheme::headingFont(15, QFont::DemiBold));
 	m_title->setTextFormat(Qt::PlainText);
@@ -359,6 +404,7 @@ RecordingRow::RecordingRow(const DockTheme *theme, QWidget *parent)
 	m_copy->setProperty("vpRole", QStringLiteral("small"));
 	m_open->setProperty("vpRole", QStringLiteral("smallIcon"));
 	m_open->setToolTip(text("VideoPress.Upload.OpenInBrowser"));
+	m_open->setAccessibleName(text("VideoPress.Upload.OpenInBrowser"));
 	auto *linkLayout = new QHBoxLayout(m_linkRow);
 	linkLayout->setContentsMargins(kLeadIndent, 0, 0, 0);
 	linkLayout->setSpacing(6);
@@ -378,7 +424,7 @@ RecordingRow::RecordingRow(const DockTheme *theme, QWidget *parent)
 	errorLayout->addWidget(m_retry, 0, Qt::AlignTop);
 
 	auto *layout = new QVBoxLayout(this);
-	layout->setContentsMargins(0, 10, 0, 10);
+	layout->setContentsMargins(kRowInset, 10, kRowInset, 10);
 	layout->setSpacing(8);
 	layout->addLayout(top);
 	layout->addWidget(m_progressRow);
@@ -495,6 +541,23 @@ void RecordingRow::render()
 		tag = text("VideoPress.Tag.File");
 		tagStyle = "outline";
 	}
+	// Without the title, every row's buttons would read the same.
+	setSpokenName(m_select, text("VideoPress.Row.Select").arg(m_job.title));
+	for (QWidget *control :
+	     {static_cast<QWidget *>(m_progress), static_cast<QWidget *>(m_cancel), static_cast<QWidget *>(m_copy),
+	      static_cast<QWidget *>(m_open), static_cast<QWidget *>(m_retry)}) {
+		if (control->accessibleDescription() != m_job.title)
+			control->setAccessibleDescription(m_job.title);
+	}
+	QStringList spoken = {m_job.title};
+	if (m_job.state == State::Uploading)
+		spoken.append(text("VideoPress.Row.Uploading"));
+	else if (!tag.isEmpty())
+		spoken.append(tag);
+	spoken.append(metaText());
+	if (!m_job.message.isEmpty())
+		spoken.append(m_job.message);
+	setSpokenName(this, spoken.join(QStringLiteral(", ")));
 	m_tag->setText(tag);
 	m_tag->setVisible(!tag.isEmpty());
 	setRole(m_tag, "vpTag", tagStyle);
@@ -533,13 +596,68 @@ void RecordingRow::paintEvent(QPaintEvent *)
 {
 	QPainter painter(this);
 	painter.setPen(QPen(m_theme->rowDivider, 1));
-	painter.drawLine(0, height() - 1, width(), height() - 1);
+	painter.drawLine(kRowInset, height() - 1, width() - kRowInset - 1, height() - 1);
+	if (hasFocus()) {
+		painter.setPen(QPen(m_theme->accent, 1));
+		painter.drawRect(rect().adjusted(0, 0, -1, -2));
+	}
 }
 
 void RecordingRow::contextMenuEvent(QContextMenuEvent *event)
 {
+	// From the keyboard there is no pointer to open it at.
+	showMenu(event->reason() == QContextMenuEvent::Keyboard ? mapToGlobal(rect().center()) : event->globalPos());
+}
+
+void RecordingRow::keyPressEvent(QKeyEvent *event)
+{
+#ifdef Q_OS_MACOS
+	// Elsewhere Qt turns these keys into a contextMenuEvent().
+	if (event->key() == Qt::Key_Menu || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
+		showMenu(mapToGlobal(rect().center()));
+		return;
+	}
+#endif
+	switch (event->key()) {
+	case Qt::Key_Return:
+	case Qt::Key_Enter:
+		emit editRequested();
+		break;
+	case Qt::Key_Delete:
+	case Qt::Key_Backspace:
+		if (canRemove())
+			emit removeRequested();
+		break;
+	default:
+		QWidget::keyPressEvent(event);
+	}
+}
+
+void RecordingRow::focusInEvent(QFocusEvent *event)
+{
+	QWidget::focusInEvent(event);
+	update();
+}
+
+void RecordingRow::focusOutEvent(QFocusEvent *event)
+{
+	QWidget::focusOutEvent(event);
+	update();
+}
+
+QList<QWidget *> RecordingRow::focusOrder()
+{
+	return {this, m_select, m_cancel, m_copy, m_open, m_retry};
+}
+
+bool RecordingRow::canRemove() const
+{
+	return m_job.state != UploadController::State::Uploading;
+}
+
+void RecordingRow::showMenu(const QPoint &globalPos)
+{
 	using State = UploadController::State;
-	const bool busy = m_job.state == State::Uploading;
 	const bool fileExists = QFileInfo(m_job.path).isFile();
 
 	QMenu menu(this);
@@ -551,12 +669,12 @@ void RecordingRow::contextMenuEvent(QContextMenuEvent *event)
 	connect(show, &QAction::triggered, this, &RecordingRow::showFileRequested);
 	menu.addSeparator();
 	QAction *remove = menu.addAction(text("VideoPress.Upload.Remove"));
-	remove->setEnabled(!busy);
+	remove->setEnabled(canRemove());
 	connect(remove, &QAction::triggered, this, &RecordingRow::removeRequested);
 	QAction *deleteFile = menu.addAction(text("VideoPress.DeleteFile"));
-	deleteFile->setEnabled(fileExists && !busy && m_job.state != State::Queued);
+	deleteFile->setEnabled(fileExists && canRemove() && m_job.state != State::Queued);
 	connect(deleteFile, &QAction::triggered, this, &RecordingRow::deleteFileRequested);
-	menu.exec(event->globalPos());
+	menu.exec(globalPos);
 }
 
 void RecordingRow::mouseDoubleClickEvent(QMouseEvent *event)

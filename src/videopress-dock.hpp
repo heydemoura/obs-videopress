@@ -4,6 +4,7 @@
 #pragma once
 
 #include "dock-theme.hpp"
+#include "upload-controller.hpp"
 
 #include <settings-store.hpp>
 
@@ -29,7 +30,6 @@ class QStackedWidget;
 class QVBoxLayout;
 class RecordingRow;
 class SelectBox;
-class UploadController;
 
 namespace videopress {
 class SettingsStore;
@@ -45,6 +45,8 @@ public:
 	// Owns the upload queue, so uploads stop when the OBS main window (and this dock) goes.
 	VideoPressDock(videopress::SettingsStore *settings, const QString &queuePath,
 		       std::function<void()> saveSettings, QWidget *parent = nullptr);
+
+	~VideoPressDock() override;
 
 	UploadController *uploads() const { return m_uploads; }
 
@@ -94,6 +96,8 @@ private:
 	void updateRow(int jobId);
 	void removeRow(int jobId);
 	void updateListState();
+	void updateTabOrder();
+	void announceState(const UploadController::Job &job);
 	void updateFooter();
 	void positionDropOverlay();
 	void requestPoster(int jobId, const QUrl &url);
@@ -136,6 +140,7 @@ private:
 	DropOverlay *m_dropOverlay;
 	QHash<int, RecordingRow *> m_rowWidgets;
 	QHash<int, QPointer<DetailsDialog>> m_detailsDialogs;
+	QHash<int, UploadController::State> m_announced; // the last state screen readers heard
 
 	// Footer
 	SelectBox *m_autoUpload;

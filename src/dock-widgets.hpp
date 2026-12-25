@@ -7,7 +7,7 @@
 #include "dock-theme.hpp"
 #include "upload-controller.hpp"
 
-#include <QAbstractButton>
+#include <QCheckBox>
 #include <QLabel>
 #include <QPixmap>
 #include <QWidget>
@@ -32,12 +32,13 @@ private:
 };
 
 // Square 16 px checkbox: hairline box, accent fill and check when ticked.
-class SelectBox : public QAbstractButton {
+class SelectBox : public QCheckBox {
 public:
 	SelectBox(const DockTheme *theme, QWidget *parent = nullptr);
 	QSize sizeHint() const override { return QSize(16, 16); }
 
 protected:
+	bool hitButton(const QPoint &pos) const override { return rect().contains(pos); }
 	void paintEvent(QPaintEvent *event) override;
 
 private:
@@ -90,7 +91,16 @@ private:
 	QString m_site;
 };
 
-// One recording in the list, in any of its states (mockup 1b–1e).
+// Room for a row's focus ring at both sides of its contents.
+constexpr int kRowInset = 6;
+
+// Has screen readers present RecordingRow as a list item. Pass false before the plugin unloads.
+void registerRowAccessibility(bool enable);
+// Says `message` to screen readers without moving the focus (Qt 6.8 and later).
+void announce(QWidget *widget, const QString &message);
+
+// One recording in the list, in any of its states (mockup 1b–1e). Takes the keyboard focus:
+// Enter edits the details, Delete removes it, and the menu key opens its menu.
 class RecordingRow : public QWidget {
 	Q_OBJECT
 
@@ -102,6 +112,8 @@ public:
 	void setSiteName(const QString &name);
 	void refreshTheme();
 	int jobId() const { return m_job.id; }
+	// What Tab goes through, in this order.
+	QList<QWidget *> focusOrder();
 
 signals:
 	void selectToggled(bool selected);
@@ -118,9 +130,14 @@ protected:
 	void paintEvent(QPaintEvent *event) override;
 	void contextMenuEvent(QContextMenuEvent *event) override;
 	void mouseDoubleClickEvent(QMouseEvent *event) override;
+	void keyPressEvent(QKeyEvent *event) override;
+	void focusInEvent(QFocusEvent *event) override;
+	void focusOutEvent(QFocusEvent *event) override;
 
 private:
 	void render();
+	void showMenu(const QPoint &globalPos);
+	bool canRemove() const;
 	QString metaText() const;
 
 	const DockTheme *m_theme;
