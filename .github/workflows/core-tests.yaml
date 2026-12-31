@@ -8,23 +8,69 @@ on:
   pull_request:
     paths:
       - 'core/**'
-      - 'src/upload-controller.*'
+      - 'src/**'
+      - 'data/locale/**'
       - '.github/workflows/core-tests.yaml'
 permissions:
   contents: read
 jobs:
   core-tests:
-    name: videopress-core unit tests 🧪
-    runs-on: ubuntu-24.04
+    name: videopress-core unit tests 🧪 (${{ matrix.name }})
+    strategy:
+      # A failure on one system says nothing about the other two.
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      QT_VERSION: 6.8.3
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt 6 📦
+
+      - name: Install Ubuntu's Qt 6 📦
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build qt6-base-dev
-      - name: Build 🧱
+
+      # Not the Qt that OBS publishes for plugins: it comes without Qt Test. This is
+      # the same version, from qt.io, and only its base module.
+      - name: Install Qt 6 📦
+        if: runner.os != 'Linux'
         run: |
-          cmake -S core -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-core
+          python -m pip install --quiet aqtinstall==3.3.0
+          if [ "$RUNNER_OS" = macOS ]; then
+            python -m aqt install-qt mac desktop "$QT_VERSION" clang_64 --archives qtbase --outputdir "$RUNNER_TEMP/qt"
+            echo "QT_PREFIX=$RUNNER_TEMP/qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
+          else
+            python -m aqt install-qt windows desktop "$QT_VERSION" win64_msvc2022_64 --archives qtbase --outputdir "$RUNNER_TEMP/qt"
+            echo "QT_PREFIX=$RUNNER_TEMP/qt/$QT_VERSION/msvc2022_64" >> "$GITHUB_ENV"
+            # Where Windows looks for the DLLs of the test programs.
+            echo "$RUNNER_TEMP\\qt\\$QT_VERSION\\msvc2022_64\\bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Build 🧱
+        env:
+          CONFIG: ${{ runner.os == 'Windows' && 'RelWithDebInfo' || 'Debug' }}
+        run: |
+          args=(-S core -B build-core "-DCMAKE_BUILD_TYPE=$CONFIG")
+          if [ "$RUNNER_OS" = Linux ]; then
+            args+=(-G Ninja)
+          else
+            args+=("-DCMAKE_PREFIX_PATH=$QT_PREFIX")
+          fi
+          cmake "${args[@]}"
+          cmake --build build-core --config "$CONFIG" --parallel
+
       - name: Test 🧪
-        run: ctest --test-dir build-core --output-on-failure
+        run: ctest --test-dir build-core --output-on-failure -C ${{ runner.os == 'Windows' && 'RelWithDebInfo' || 'Debug' }}
