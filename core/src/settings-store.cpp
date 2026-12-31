@@ -237,4 +237,32 @@ void SettingsStore::touchRecentBlog(qint64 blogId)
 		m_recentBlogIds.removeLast();
 }
 
+QList<SiteEntry> SettingsStore::sitesByRecentUse() const
+{
+	QList<SiteEntry> sorted;
+	for (qint64 blogId : m_recentBlogIds) {
+		if (const SiteEntry *entry = site(blogId))
+			sorted.append(*entry);
+	}
+	for (const SiteEntry &entry : m_sites) {
+		if (!m_recentBlogIds.contains(entry.blogId))
+			sorted.append(entry);
+	}
+	return sorted;
+}
+
+void ProfileTracker::setCurrent(const QString &name)
+{
+	if (name == m_current)
+		return;
+	m_previous = m_current;
+	m_current = name;
+}
+
+QString ProfileTracker::renamedTo(const QString &name)
+{
+	setCurrent(name);
+	return m_previous;
+}
+
 } // namespace videopress

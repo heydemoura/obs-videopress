@@ -37,6 +37,7 @@ QPointer<UploadController> g_uploads;
 // Followed through events: an output can still count as active in its own "stopped" event.
 bool g_streaming = false;
 bool g_recording = false;
+videopress::ProfileTracker g_profiles;
 
 QString moduleConfigPath(const char *file)
 {
@@ -89,13 +90,19 @@ void showDock()
 	}
 }
 
+QString currentProfile()
+{
+	char *name = obs_frontend_get_current_profile();
+	const QString profile = QString::fromUtf8(name);
+	bfree(name);
+	return profile;
+}
+
 void updatePause()
 {
 	if (!g_uploads || !g_settings)
 		return;
-	char *name = obs_frontend_get_current_profile();
-	const videopress::ProfileSettings profile = g_settings->profile(QString::fromUtf8(name));
-	bfree(name);
+	const videopress::ProfileSettings profile = g_settings->profile(currentProfile());
 	if (profile.pauseWhileStreaming && g_streaming)
 		g_uploads->setPause(UploadController::Pause::Streaming);
 	else if (profile.pauseWhileRecording && g_recording)
@@ -109,6 +116,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		// OBS may already be streaming (--startstreaming): settle the pause first.
+		g_profiles.setCurrent(currentProfile());
 		g_streaming = obs_frontend_streaming_active();
 		g_recording = obs_frontend_recording_active();
 		updatePause();
@@ -125,7 +133,20 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		g_recording = event == OBS_FRONTEND_EVENT_RECORDING_STARTED;
 		updatePause();
 		break;
+	case OBS_FRONTEND_EVENT_PROFILE_RENAMED:
+		// Its settings go with it, over the defaults that PROFILE_CHANGED, just
+		// before this, gave a name it did not know.
+		if (g_settings) {
+			const QString name = currentProfile();
+			g_settings->renameProfile(g_profiles.renamedTo(name), name);
+			saveSettings();
+		}
+		if (g_dock)
+			g_dock->reloadProfile();
+		updatePause();
+		break;
 	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		g_profiles.setCurrent(currentProfile());
 		if (g_dock)
 			g_dock->reloadProfile();
 		updatePause();

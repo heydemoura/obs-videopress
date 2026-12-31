@@ -77,7 +77,8 @@ private:
 	QString titleFor(const QString &path) const;
 
 	void refreshSites();
-	void selectSite(qint64 blogId);
+	// picked: by the person, which counts as using the site.
+	void selectSite(qint64 blogId, bool picked = true);
 	void showSiteMenu();
 	void addSite(const QString &address = QString());
 	void removeSite();
