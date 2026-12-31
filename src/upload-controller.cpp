@@ -26,7 +26,6 @@ using videopress::ApiError;
 using videopress::ErrorKind;
 using videopress::JetpackSiteClient;
 using videopress::QueuedUpload;
-using videopress::TusUpload;
 
 namespace {
 
@@ -180,6 +179,11 @@ UploadController::UploadController(videopress::SettingsStore *settings, const QS
 		  return videopress::retryDelayMs(attempt, QRandomGenerator::global()->generateDouble());
 	  })
 {
+	using videopress::ThreadedUpload;
+	connect(&m_upload, &ThreadedUpload::progress, this, &UploadController::onProgress);
+	connect(&m_upload, &ThreadedUpload::resumeStateChanged, this, &UploadController::onResumeStateChanged);
+	connect(&m_upload, &ThreadedUpload::finished, this, &UploadController::onUploadFinished);
+	connect(&m_upload, &ThreadedUpload::failed, this, &UploadController::onUploadFailed);
 	m_retryTimer.setSingleShot(true);
 	connect(&m_retryTimer, &QTimer::timeout, this, &UploadController::pump);
 	m_detailsTimer.setSingleShot(true);
@@ -190,8 +194,7 @@ UploadController::UploadController(videopress::SettingsStore *settings, const QS
 
 UploadController::~UploadController()
 {
-	delete m_upload;
-	delete m_client;
+	m_upload.shutdown();
 }
 
 void UploadController::restore()
@@ -231,8 +234,7 @@ void UploadController::shutdown()
 	m_retryTimer.stop();
 	m_detailsTimer.stop();
 	m_processingPoll.stop();
-	delete m_upload; // silent: the job stays Uploading, which is saved as queued
-	delete m_client;
+	m_upload.shutdown(); // silent: the job stays Uploading, which is saved as queued
 	m_activeId = 0;
 	persist();
 }
@@ -347,15 +349,15 @@ void UploadController::cancel(int id)
 	Job *job = find(id);
 	if (!job)
 		return;
-	if (id == m_activeId && m_upload) {
-		m_upload->cancel(); // emits failed(Cancelled); handled in begin()
+	const bool active = id == m_activeId;
+	if (!active && job->state != State::Queued)
 		return;
-	}
-	if (job->state == State::Queued) {
-		job->state = State::Cancelled;
-		job->retryAtMs = 0;
-		changed(id);
-	}
+	job->state = State::Cancelled;
+	job->retryAtMs = 0;
+	job->message.clear();
+	changed(id);
+	if (active)
+		finishActive();
 }
 
 void UploadController::cancelAll()
@@ -462,11 +464,10 @@ void UploadController::sendDetails()
 
 void UploadController::sendDetails(Job &job)
 {
-	JetpackSiteClient *client = newClient(job.blogId);
-	if (!client || job.mediaId <= 0) {
-		job.message = detailsError(job, client ? QStringLiteral("The site did not say which video it is.")
-						       : kNoPassword);
-		delete client;
+	const std::optional<videopress::SiteCredentials> credentials = credentialsFor(job.blogId);
+	if (!credentials || job.mediaId <= 0) {
+		job.message = detailsError(job, credentials ? QStringLiteral("The site did not say which video it is.")
+							    : kNoPassword);
 		changed(job.id);
 		return;
 	}
@@ -482,6 +483,8 @@ void UploadController::sendDetails(Job &job)
 
 	const int id = job.id;
 	m_sendingDetails.insert(id);
+	auto *client = new JetpackSiteClient(&m_network, *credentials, this);
+	client->setUserAgent(kUserAgent);
 	client->updateVideo(update, [this, client, id, update](const ApiError &error) {
 		client->deleteLater();
 		m_sendingDetails.remove(id);
@@ -519,17 +522,14 @@ void UploadController::onDetailsSent(int id, const videopress::VideoUpdate &upda
 	sendDetails();
 }
 
-JetpackSiteClient *UploadController::newClient(qint64 blogId)
+std::optional<videopress::SiteCredentials> UploadController::credentialsFor(qint64 blogId) const
 {
 	const videopress::SiteEntry *site = m_settings->site(blogId);
 	const QString password =
 		site ? credential_store::load(credential_store::accountFor(site->siteUrl, site->username)) : QString();
 	if (password.isEmpty())
-		return nullptr;
-	auto *client =
-		new JetpackSiteClient(&m_network, {site->siteUrl, site->username, password, site->apiRoot}, this);
-	client->setUserAgent(kUserAgent);
-	return client;
+		return std::nullopt;
+	return videopress::SiteCredentials{site->siteUrl, site->username, password, site->apiRoot};
 }
 
 void UploadController::setPause(Pause pause)
@@ -538,8 +538,7 @@ void UploadController::setPause(Pause pause)
 		return;
 	m_pause = pause;
 	if (m_pause != Pause::None && m_activeId) {
-		delete m_upload; // silent, unlike cancel()
-		delete m_client;
+		m_upload.stop();
 		const int id = m_activeId;
 		m_activeId = 0;
 		if (Job *job = find(id)) {
@@ -555,8 +554,7 @@ void UploadController::setPause(Pause pause)
 void UploadController::setSpeedLimit(qint64 bytesPerSecond)
 {
 	m_uploadDefaults.maxBytesPerSecond = bytesPerSecond;
-	if (m_upload)
-		m_upload->setMaxBytesPerSecond(bytesPerSecond);
+	m_upload.setMaxBytesPerSecond(bytesPerSecond);
 }
 
 const UploadController::Job *UploadController::job(int id) const
@@ -611,8 +609,8 @@ void UploadController::begin(Job &job)
 		return;
 	}
 
-	m_client = newClient(job.blogId);
-	if (!m_client) {
+	const std::optional<videopress::SiteCredentials> credentials = credentialsFor(job.blogId);
+	if (!credentials) {
 		fail(job, kNoPassword);
 		pump();
 		return;
@@ -631,83 +629,80 @@ void UploadController::begin(Job &job)
 	options.blogId = job.blogId;
 	options.userAgent = kUserAgent;
 	options.extraMetadata = {{"title", job.title}};
-	m_upload = new TusUpload(&m_network, options, m_client->tokenProvider(), job.resume, this);
-
-	const int id = job.id;
-	connect(m_upload, &TusUpload::progress, this, [this, id](qint64 sent, qint64 total) {
-		Job *j = find(id);
-		if (!j)
-			return;
-		j->bytesSent = sent;
-		j->bytesTotal = total;
-		// Average rate since this upload started; steadier than chunk-to-chunk.
-		const qint64 elapsed = m_rateClock.elapsed();
-		const qint64 transferred = sent - m_rateStartBytes;
-		if (elapsed >= kRateWarmupMs && transferred > 0)
-			j->etaSeconds = (total - sent) * elapsed / transferred / 1000;
-		emit jobChanged(id);
-	});
-	connect(m_upload, &TusUpload::resumeStateChanged, this, [this, id](const videopress::TusResumeState &state) {
-		if (Job *j = find(id)) {
-			if (state.offset > j->resume.offset)
-				j->attempts = 0;
-			j->resume = state;
-			persist();
-		}
-	});
-	connect(m_upload, &TusUpload::finished, this, [this, id](const videopress::TusUploadResult &result) {
-		if (Job *j = find(id)) {
-			j->state = State::Done;
-			j->guid = result.guid;
-			j->mediaId = result.mediaId;
-			j->bytesSent = j->bytesTotal;
-			j->uploadedAt = QDateTime::currentDateTime();
-			j->processing = Processing::Processing;
-			obs_log(LOG_INFO, "uploaded %s as %s", QFileInfo(j->path).fileName().toUtf8().constData(),
-				result.guid.toUtf8().constData());
-			changed(id);
-			if (!m_processingPoll.isActive())
-				m_processingPoll.start();
-			sendDetails();
-		}
-		finishActive();
-	});
-	connect(m_upload, &TusUpload::failed, this, [this, id](const ApiError &error) {
-		onUploadFailed(id, error);
-		finishActive();
-	});
-
-	m_upload->start();
+	m_upload.start(options, *credentials, job.resume);
 }
 
-void UploadController::onUploadFailed(int id, const ApiError &error)
+void UploadController::onProgress(qint64 sent, qint64 total)
 {
-	Job *job = find(id);
+	Job *job = find(m_activeId);
 	if (!job)
 		return;
-	if (error.kind == ErrorKind::Cancelled) {
-		job->state = State::Cancelled;
-		job->message.clear();
-		changed(id);
+	job->bytesSent = sent;
+	job->bytesTotal = total;
+	// Average rate since this upload started; steadier than chunk-to-chunk.
+	const qint64 elapsed = m_rateClock.elapsed();
+	const qint64 transferred = sent - m_rateStartBytes;
+	if (elapsed >= kRateWarmupMs && transferred > 0)
+		job->etaSeconds = (total - sent) * elapsed / transferred / 1000;
+	emit jobChanged(job->id);
+}
+
+void UploadController::onResumeStateChanged(const videopress::TusResumeState &state)
+{
+	Job *job = find(m_activeId);
+	if (!job)
 		return;
+	if (state.offset > job->resume.offset)
+		job->attempts = 0;
+	job->resume = state;
+	persist();
+}
+
+void UploadController::onUploadFinished(const videopress::TusUploadResult &result)
+{
+	if (Job *job = find(m_activeId)) {
+		job->state = State::Done;
+		job->guid = result.guid;
+		job->mediaId = result.mediaId;
+		job->bytesSent = job->bytesTotal;
+		job->uploadedAt = QDateTime::currentDateTime();
+		job->processing = Processing::Processing;
+		obs_log(LOG_INFO, "uploaded %s as %s", QFileInfo(job->path).fileName().toUtf8().constData(),
+			result.guid.toUtf8().constData());
+		changed(job->id);
+		if (!m_processingPoll.isActive())
+			m_processingPoll.start();
+		sendDetails();
 	}
+	finishActive();
+}
+
+void UploadController::onUploadFailed(const ApiError &error)
+{
+	if (Job *job = find(m_activeId))
+		retryOrFail(*job, error);
+	finishActive();
+}
+
+void UploadController::retryOrFail(Job &job, const ApiError &error)
+{
 	obs_log(LOG_WARNING, "upload of %s failed at %lld of %lld bytes: HTTP %d %s: %s",
-		QFileInfo(job->path).fileName().toUtf8().constData(), static_cast<long long>(job->resume.offset),
-		static_cast<long long>(job->bytesTotal), error.httpStatus, error.code.toUtf8().constData(),
+		QFileInfo(job.path).fileName().toUtf8().constData(), static_cast<long long>(job.resume.offset),
+		static_cast<long long>(job.bytesTotal), error.httpStatus, error.code.toUtf8().constData(),
 		error.message.toUtf8().constData());
 
-	++job->attempts;
-	if (error.isRetryable() && (error.kind == ErrorKind::Network || job->attempts <= kMaxServerAttempts)) {
-		job->state = State::Queued;
-		job->bytesSent = job->resume.offset;
-		job->retryAtMs = QDateTime::currentMSecsSinceEpoch() + m_retryDelay(job->attempts);
-		changed(id);
+	++job.attempts;
+	if (error.isRetryable() && (error.kind == ErrorKind::Network || job.attempts <= kMaxServerAttempts)) {
+		job.state = State::Queued;
+		job.bytesSent = job.resume.offset;
+		job.retryAtMs = QDateTime::currentMSecsSinceEpoch() + m_retryDelay(job.attempts);
+		changed(job.id);
 		return;
 	}
 
 	const QString message = describe(error);
-	const qint64 blogId = job->blogId;
-	fail(*job, message);
+	const qint64 blogId = job.blogId;
+	fail(job, message);
 	if (error.needsReconnect()) {
 		// The rest of this site's queue would be rejected the same way.
 		for (Job &other : m_jobs) {
@@ -720,13 +715,7 @@ void UploadController::onUploadFailed(int id, const ApiError &error)
 void UploadController::finishActive()
 {
 	m_activeId = 0;
-	// Called from TusUpload's own signals: delete the upload and client later.
-	if (m_upload)
-		m_upload->deleteLater();
-	if (m_client)
-		m_client->deleteLater();
-	m_upload.clear();
-	m_client.clear();
+	m_upload.stop();
 	QMetaObject::invokeMethod(this, &UploadController::pump, Qt::QueuedConnection);
 }
 

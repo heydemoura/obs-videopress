@@ -32,6 +32,7 @@ target_sources(
     src/jetpack-site-client.cpp
     src/oauth.cpp
     src/settings-store.cpp
+    src/threaded-upload.cpp
     src/throttled-buffer.cpp
     src/title-template.cpp
     src/tus-upload.cpp
@@ -41,6 +42,7 @@ target_sources(
     src/jetpack-site-client.hpp
     src/oauth.hpp
     src/settings-store.hpp
+    src/threaded-upload.hpp
     src/throttled-buffer.hpp
     src/title-template.hpp
     src/tus-upload.hpp
