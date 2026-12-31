@@ -22,6 +22,8 @@ class QNetworkRequest;
 
 namespace videopress {
 
+class ThrottledBuffer;
+
 // What has to survive an OBS restart to resume an upload where it stopped.
 struct TusResumeState {
 	QUrl uploadUrl;
@@ -58,6 +60,7 @@ struct TusUploadOptions {
 	// and caption onto the new attachment.
 	QList<QPair<QByteArray, QString>> extraMetadata;
 	QByteArray userAgent;
+	qint64 maxBytesPerSecond = 0; // 0 = no limit
 };
 
 // Mints a blog-scoped VideoPress upload JWT, normally via
@@ -95,6 +98,8 @@ public:
 
 	void start();
 	void cancel();
+	// Applies right away, also to the chunk being sent.
+	void setMaxBytesPerSecond(qint64 bytesPerSecond);
 
 	Phase phase() const { return m_phase; }
 	TusResumeState resumeState() const { return m_resume; }
@@ -136,6 +141,7 @@ private:
 	qint64 m_totalBytes = 0;
 	Phase m_phase = Phase::Idle;
 	QPointer<QNetworkReply> m_reply;
+	QPointer<ThrottledBuffer> m_body;
 	TusUploadResult m_result;
 
 	// Bounded recovery, reset after every chunk the server accepts.

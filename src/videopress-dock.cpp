@@ -15,6 +15,7 @@
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 
+#include <QActionGroup>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -92,6 +93,22 @@ QFont sectionFont()
 const QString kLegacyTitleTemplate = QStringLiteral("{profile} – {date} {time}");
 const QString kTitleTemplate = QStringLiteral("{date} {time}");
 
+// Offered in the Limits menu; 0 = no limit.
+const QList<int> kSpeedLimitsKBps = {0, 500, 1000, 2000, 5000};
+
+QString uploadStatus(UploadController::Pause pause, int uploads)
+{
+	switch (pause) {
+	case UploadController::Pause::Streaming:
+		return text("VideoPress.Footer.PausedStreaming");
+	case UploadController::Pause::Recording:
+		return text("VideoPress.Footer.PausedRecording");
+	case UploadController::Pause::None:
+		break;
+	}
+	return text("VideoPress.Footer.Uploading").arg(uploads);
+}
+
 } // namespace
 
 VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QString &queuePath,
@@ -123,6 +140,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	  m_rows(nullptr),
 	  m_dropOverlay(new DropOverlay(&m_theme, m_listFrame)),
 	  m_autoUpload(new SelectBox(&m_theme, nullptr)),
+	  m_limits(roleButton(text("VideoPress.Limits"), "ghostMuted", this)),
 	  m_footerText(roleLabel(QString(), "footer", nullptr)),
 	  m_uploadFrame(nullptr),
 	  m_uploadSelected(roleButton(text("VideoPress.Footer.Upload"), "primary", nullptr)),
@@ -264,6 +282,8 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	autoRow->setSpacing(8);
 	autoRow->addWidget(m_autoUpload);
 	autoRow->addWidget(autoLabel, 1);
+	m_limits->setParent(footer);
+	autoRow->addWidget(m_limits);
 
 	m_footerText->setParent(footer);
 	m_footerText->setWordWrap(true);
@@ -302,13 +322,14 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	connect(m_uploadFile, &QPushButton::clicked, this, &VideoPressDock::chooseFiles);
 	connect(m_chooseFile, &QPushButton::clicked, this, &VideoPressDock::chooseFiles);
 	connect(m_autoUpload, &SelectBox::toggled, this, &VideoPressDock::setAutoUpload);
+	connect(m_limits, &QPushButton::clicked, this, &VideoPressDock::showLimitsMenu);
 	connect(m_uploadSelected, &QPushButton::clicked, this, [this] { m_uploads->startSelected(activeBlogId()); });
 	connect(m_cancelAll, &QPushButton::clicked, m_uploads, &UploadController::cancelAll);
 
 	connect(m_uploads, &UploadController::jobAdded, this, &VideoPressDock::addRow);
 	connect(m_uploads, &UploadController::jobChanged, this, &VideoPressDock::updateRow);
 	connect(m_uploads, &UploadController::jobRemoved, this, &VideoPressDock::removeRow);
-	connect(m_uploads, &UploadController::pausedChanged, this, &VideoPressDock::updateFooter);
+	connect(m_uploads, &UploadController::pauseChanged, this, &VideoPressDock::updateFooter);
 
 	// "Uploaded 4 min ago" ages while the dock is open.
 	m_relativeTimeTicker.setInterval(30 * 1000);
@@ -406,6 +427,7 @@ void VideoPressDock::reloadProfile()
 		const QSignalBlocker blocker(m_autoUpload);
 		m_autoUpload->setChecked(profile.afterRecording == videopress::AfterRecording::Upload);
 	}
+	m_uploads->setSpeedLimit(qint64(profile.uploadLimitKBps) * 1000);
 	refreshSites();
 }
 
@@ -503,13 +525,58 @@ void VideoPressDock::removeSite()
 	refreshSites();
 }
 
-void VideoPressDock::setAutoUpload(bool enabled)
+void VideoPressDock::changeProfile(const std::function<void(ProfileSettings &)> &change)
 {
 	const QString profileName = currentProfile();
 	ProfileSettings profile = m_settings->profile(profileName);
-	profile.afterRecording = enabled ? videopress::AfterRecording::Upload : videopress::AfterRecording::Ask;
+	change(profile);
 	m_settings->setProfile(profileName, profile);
 	m_saveSettings();
+}
+
+void VideoPressDock::setAutoUpload(bool enabled)
+{
+	changeProfile([enabled](ProfileSettings &profile) {
+		profile.afterRecording = enabled ? videopress::AfterRecording::Upload : videopress::AfterRecording::Ask;
+	});
+}
+
+void VideoPressDock::showLimitsMenu()
+{
+	const ProfileSettings profile = m_settings->profile(currentProfile());
+	QMenu menu(this);
+	menu.setObjectName(QStringLiteral("vpLimitsMenu"));
+
+	const auto addPause = [&](const char *label, bool ProfileSettings::*option) {
+		QAction *action = menu.addAction(text(label));
+		action->setCheckable(true);
+		action->setChecked(profile.*option);
+		connect(action, &QAction::toggled, this, [this, option](bool checked) {
+			changeProfile([option, checked](ProfileSettings &changed) { changed.*option = checked; });
+			emit pauseOptionsChanged();
+		});
+	};
+	addPause("VideoPress.Limits.PauseStreaming", &ProfileSettings::pauseWhileStreaming);
+	addPause("VideoPress.Limits.PauseRecording", &ProfileSettings::pauseWhileRecording);
+
+	menu.addSection(text("VideoPress.Limits.Speed"));
+	QList<int> speeds = kSpeedLimitsKBps;
+	if (!speeds.contains(profile.uploadLimitKBps))
+		speeds.append(profile.uploadLimitKBps); // set by hand in settings.json
+	auto *group = new QActionGroup(&menu);
+	for (int limit : std::as_const(speeds)) {
+		QString label = text("VideoPress.Limits.NoLimit");
+		if (limit)
+			label = text("VideoPress.Limits.PerSecond").arg(dock_format::bytes(qint64(limit) * 1000));
+		QAction *action = group->addAction(menu.addAction(label));
+		action->setCheckable(true);
+		action->setChecked(limit == profile.uploadLimitKBps);
+		connect(action, &QAction::triggered, this, [this, limit] {
+			changeProfile([limit](ProfileSettings &changed) { changed.uploadLimitKBps = limit; });
+			m_uploads->setSpeedLimit(qint64(limit) * 1000);
+		});
+	}
+	menu.exec(m_limits->mapToGlobal(QPoint(0, m_limits->height())));
 }
 
 // — Adding recordings and files ——————————————————————————————————————————
@@ -716,8 +783,7 @@ void VideoPressDock::updateFooter()
 	QString status = chosen ? text("VideoPress.Footer.Selected").arg(chosen).arg(dock_format::bytes(chosenBytes))
 				: text("VideoPress.Footer.SelectPrompt");
 	if (uploading && !chosen)
-		status = m_uploads->isPaused() ? text("VideoPress.Footer.Paused")
-					       : text("VideoPress.Footer.Uploading").arg(uploading);
+		status = uploadStatus(m_uploads->pause(), uploading);
 	if (!hasItems)
 		status.clear();
 	m_footerText->setText(status);

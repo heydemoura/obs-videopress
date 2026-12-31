@@ -27,6 +27,8 @@ private slots:
 		QCOMPARE(defaults.activeBlogId, qint64(0));
 		QCOMPARE(defaults.afterRecording, AfterRecording::Ask);
 		QVERIFY(defaults.pauseWhileStreaming);
+		QVERIFY(!defaults.pauseWhileRecording);
+		QCOMPARE(defaults.uploadLimitKBps, 0);
 		QVERIFY(store.recentBlogIds().isEmpty());
 	}
 
@@ -37,6 +39,8 @@ private slots:
 		gaming.afterRecording = AfterRecording::Upload;
 		gaming.titleTemplate = QStringLiteral("{scene} {date}");
 		gaming.pauseWhileStreaming = false;
+		gaming.pauseWhileRecording = true;
+		gaming.uploadLimitKBps = 2000;
 
 		SettingsStore writer(path());
 		writer.setProfile(QStringLiteral("Gaming"), gaming);

@@ -11,7 +11,14 @@ set_target_properties(videopress-test-support PROPERTIES AUTOMOC ON)
 foreach(
   _test
   IN
-  ITEMS test-api-error test-jetpack-site-client test-oauth test-settings-store test-tus-upload test-upload-queue-store
+  ITEMS
+    test-api-error
+    test-jetpack-site-client
+    test-oauth
+    test-settings-store
+    test-throttled-buffer
+    test-tus-upload
+    test-upload-queue-store
 )
   add_executable(${_test} ${_test}.cpp)
   target_link_libraries(${_test} PRIVATE videopress-core videopress-test-support Qt6::Test)

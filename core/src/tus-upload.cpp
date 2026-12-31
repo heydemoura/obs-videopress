@@ -3,6 +3,8 @@
 
 #include "tus-upload.hpp"
 
+#include "throttled-buffer.hpp"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
@@ -147,6 +149,13 @@ void TusUpload::cancel()
 		m_reply->abort();
 	m_file.close();
 	emit failed(ApiError::cancelled());
+}
+
+void TusUpload::setMaxBytesPerSecond(qint64 bytesPerSecond)
+{
+	m_options.maxBytesPerSecond = bytesPerSecond;
+	if (m_body)
+		m_body->setRate(bytesPerSecond);
 }
 
 void TusUpload::mintToken(std::function<void(const QString &jwt)> then)
@@ -336,7 +345,15 @@ void TusUpload::sendNextChunk()
 	request.setRawHeader("Upload-Checksum",
 			     "sha1 " + QCryptographicHash::hash(data, QCryptographicHash::Sha1).toBase64());
 
-	QNetworkReply *reply = m_network->post(request, data);
+	request.setHeader(QNetworkRequest::ContentLengthHeader, chunkLength);
+	// Read the body as the network takes it, or Qt would empty it first and the limit
+	// would only delay the start of the chunk.
+	request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+
+	auto *chunk = new ThrottledBuffer(data, m_options.maxBytesPerSecond);
+	QNetworkReply *reply = m_network->post(request, chunk);
+	chunk->setParent(reply);
+	m_body = chunk;
 	track(reply);
 	connect(reply, &QNetworkReply::uploadProgress, this, [this, chunkStart](qint64 sent, qint64) {
 		if (m_phase == Phase::Uploading)

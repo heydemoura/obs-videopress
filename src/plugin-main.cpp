@@ -34,6 +34,9 @@ videopress::SettingsStore *g_settings = nullptr;
 RecordingWatcher *g_watcher = nullptr;
 QPointer<VideoPressDock> g_dock;
 QPointer<UploadController> g_uploads;
+// Followed through events: an output can still count as active in its own "stopped" event.
+bool g_streaming = false;
+bool g_recording = false;
 
 QString moduleConfigPath(const char *file)
 {
@@ -90,10 +93,15 @@ void updatePause()
 {
 	if (!g_uploads || !g_settings)
 		return;
-	char *profile = obs_frontend_get_current_profile();
-	const bool pauseWhileStreaming = g_settings->profile(QString::fromUtf8(profile)).pauseWhileStreaming;
-	bfree(profile);
-	g_uploads->setPaused(pauseWhileStreaming && obs_frontend_streaming_active());
+	char *name = obs_frontend_get_current_profile();
+	const videopress::ProfileSettings profile = g_settings->profile(QString::fromUtf8(name));
+	bfree(name);
+	if (profile.pauseWhileStreaming && g_streaming)
+		g_uploads->setPause(UploadController::Pause::Streaming);
+	else if (profile.pauseWhileRecording && g_recording)
+		g_uploads->setPause(UploadController::Pause::Recording);
+	else
+		g_uploads->setPause(UploadController::Pause::None);
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -101,12 +109,20 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		// OBS may already be streaming (--startstreaming): settle the pause first.
+		g_streaming = obs_frontend_streaming_active();
+		g_recording = obs_frontend_recording_active();
 		updatePause();
 		if (g_uploads)
 			g_uploads->restore();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
+		g_streaming = event == OBS_FRONTEND_EVENT_STREAMING_STARTED;
+		updatePause();
+		break;
+	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
+	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+		g_recording = event == OBS_FRONTEND_EVENT_RECORDING_STARTED;
 		updatePause();
 		break;
 	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
@@ -160,6 +176,7 @@ bool obs_module_load(void)
 	}
 	g_dock = dock;
 	g_uploads = dock->uploads();
+	QObject::connect(dock, &VideoPressDock::pauseOptionsChanged, [] { updatePause(); });
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(obs_module_text("VideoPress.Menu")));
 	QObject::connect(action, &QAction::triggered, [] { showDock(); });
