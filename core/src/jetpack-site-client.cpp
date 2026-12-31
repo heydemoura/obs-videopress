@@ -213,11 +213,11 @@ void JetpackSiteClient::get(const QString &route, const QUrlQuery &query, std::f
 	track(m_network->get(request(route, query)), std::move(done));
 }
 
-void JetpackSiteClient::post(const QString &route, std::function<void(QNetworkReply *)> done)
+void JetpackSiteClient::post(const QString &route, const QJsonObject &body, std::function<void(QNetworkReply *)> done)
 {
 	QNetworkRequest req = request(route, QUrlQuery());
 	req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
-	track(m_network->post(req, QByteArrayLiteral("{}")), std::move(done));
+	track(m_network->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact)), std::move(done));
 }
 
 void JetpackSiteClient::probe(ProbeCallback callback)
@@ -385,7 +385,7 @@ void JetpackSiteClient::verify(VerifyCallback callback)
 
 void JetpackSiteClient::mintUploadToken(TokenCallback callback)
 {
-	post(QStringLiteral("/wpcom/v2/videopress/upload-jwt"), [callback](QNetworkReply *reply) {
+	post(QStringLiteral("/wpcom/v2/videopress/upload-jwt"), {}, [callback](QNetworkReply *reply) {
 		QJsonObject json;
 		ApiError error = replyError(reply, reply->readAll(), &json);
 		if (!error.isError()) {
@@ -404,6 +404,24 @@ void JetpackSiteClient::mintUploadToken(TokenCallback callback)
 				"This user can't upload to VideoPress. Connect the user to WordPress.com in Jetpack "
 				"(Jetpack → Dashboard → Connect your user account) and make sure they can upload media.");
 		callback(QString(), 0, error);
+	});
+}
+
+void JetpackSiteClient::updateVideo(const VideoUpdate &update, UpdateCallback callback)
+{
+	QJsonObject body{{QLatin1String("id"), update.mediaId}, {QLatin1String("guid"), update.guid}};
+	if (update.title)
+		body.insert(QLatin1String("title"), *update.title);
+	if (update.description)
+		body.insert(QLatin1String("description"), *update.description);
+	if (update.privacy)
+		body.insert(QLatin1String("privacy_setting"), int(*update.privacy));
+	post(QStringLiteral("/wpcom/v2/videopress/meta"), body, [callback](QNetworkReply *reply) {
+		QJsonObject json;
+		ApiError error = replyError(reply, reply->readAll(), &json);
+		if (!error.isError() && json.value(QLatin1String("code")).toString() != QLatin1String("success"))
+			error = ApiError::protocol(QStringLiteral("The site did not confirm the change"));
+		callback(error);
 	});
 }
 

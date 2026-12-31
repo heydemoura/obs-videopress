@@ -70,6 +70,8 @@ target_sources(
     "${_repo_root}/src/add-site-dialog.hpp"
     "${_repo_root}/src/credential-store.cpp"
     "${_repo_root}/src/credential-store.hpp"
+    "${_repo_root}/src/details-dialog.cpp"
+    "${_repo_root}/src/details-dialog.hpp"
     "${_repo_root}/src/dock-icons.cpp"
     "${_repo_root}/src/dock-icons.hpp"
     "${_repo_root}/src/dock-theme.cpp"

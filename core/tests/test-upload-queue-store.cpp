@@ -30,7 +30,11 @@ private slots:
 		QueuedUpload queued;
 		queued.path = QStringLiteral("/videos/take 1.mp4");
 		queued.title = QStringLiteral("Weekly update – take 1");
+		queued.description = QStringLiteral("Línea 1\nLine 2");
+		queued.privacy = Privacy::Private;
+		queued.unsentDetails = 6;
 		queued.blogId = 42;
+		queued.blogChosen = true;
 		queued.state = QueuedUpload::State::Queued;
 		queued.fromRecording = true;
 		queued.durationMs = 61000;
@@ -46,6 +50,7 @@ private slots:
 		done.path = QStringLiteral("/videos/take 2.mp4");
 		done.state = QueuedUpload::State::Done;
 		done.guid = QStringLiteral("AbCdEf12");
+		done.mediaId = 7;
 		done.uploadedAt = QDateTime::fromSecsSinceEpoch(1782000000);
 		done.processing = true;
 		done.posterUrl = QUrl(QStringLiteral("https://example.com/poster.jpg"));
@@ -63,7 +68,11 @@ private slots:
 		const QueuedUpload &first = loaded.at(0);
 		QCOMPARE(first.path, queued.path);
 		QCOMPARE(first.title, queued.title);
+		QCOMPARE(first.description, queued.description);
+		QCOMPARE(first.privacy, queued.privacy);
+		QCOMPARE(first.unsentDetails, queued.unsentDetails);
 		QCOMPARE(first.blogId, queued.blogId);
+		QCOMPARE(first.blogChosen, true);
 		QCOMPARE(first.state, queued.state);
 		QCOMPARE(first.fromRecording, true);
 		QCOMPARE(first.durationMs, queued.durationMs);
@@ -74,6 +83,8 @@ private slots:
 		QCOMPARE(first.resume.offset, queued.resume.offset);
 		QVERIFY(first.resume.keyToken.isEmpty());
 		QCOMPARE(loaded.at(1).guid, done.guid);
+		QCOMPARE(loaded.at(1).mediaId, done.mediaId);
+		QCOMPARE(loaded.at(1).privacy, Privacy::SiteDefault);
 		QCOMPARE(loaded.at(1).uploadedAt, done.uploadedAt);
 		QVERIFY(loaded.at(1).processing);
 		QCOMPARE(loaded.at(1).posterUrl, done.posterUrl);

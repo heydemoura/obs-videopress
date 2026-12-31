@@ -49,12 +49,32 @@ State stateFromString(const QString &value)
 	return State::Pending; // never start an upload because of an unknown value
 }
 
+Privacy privacyFromJson(const QJsonValue &value)
+{
+	switch (value.toInt(int(Privacy::SiteDefault))) {
+	case int(Privacy::Public):
+		return Privacy::Public;
+	case int(Privacy::Private):
+		return Privacy::Private;
+	default:
+		return Privacy::SiteDefault;
+	}
+}
+
 QJsonObject toJson(const QueuedUpload &upload)
 {
 	QJsonObject obj;
 	obj.insert(QLatin1String("path"), upload.path);
 	obj.insert(QLatin1String("title"), upload.title);
 	obj.insert(QLatin1String("blog_id"), upload.blogId);
+	if (!upload.description.isEmpty())
+		obj.insert(QLatin1String("description"), upload.description);
+	if (upload.privacy != Privacy::SiteDefault)
+		obj.insert(QLatin1String("privacy"), int(upload.privacy));
+	if (upload.unsentDetails)
+		obj.insert(QLatin1String("unsent_details"), upload.unsentDetails);
+	if (upload.blogChosen)
+		obj.insert(QLatin1String("blog_chosen"), true);
 	obj.insert(QLatin1String("state"), stateToString(upload.state));
 	obj.insert(QLatin1String("selected"), upload.selected);
 	obj.insert(QLatin1String("from_recording"), upload.fromRecording);
@@ -66,6 +86,7 @@ QJsonObject toJson(const QueuedUpload &upload)
 		obj.insert(QLatin1String("message"), upload.message);
 	if (upload.state == State::Done) {
 		obj.insert(QLatin1String("guid"), upload.guid);
+		obj.insert(QLatin1String("media_id"), upload.mediaId);
 		obj.insert(QLatin1String("uploaded_at"), upload.uploadedAt.toUTC().toString(Qt::ISODate));
 		obj.insert(QLatin1String("processing"), upload.processing);
 		obj.insert(QLatin1String("ready"), upload.ready);
@@ -85,6 +106,10 @@ QueuedUpload fromJson(const QJsonObject &obj)
 	upload.path = obj.value(QLatin1String("path")).toString();
 	upload.title = obj.value(QLatin1String("title")).toString();
 	upload.blogId = obj.value(QLatin1String("blog_id")).toInteger();
+	upload.blogChosen = obj.value(QLatin1String("blog_chosen")).toBool();
+	upload.description = obj.value(QLatin1String("description")).toString();
+	upload.privacy = privacyFromJson(obj.value(QLatin1String("privacy")));
+	upload.unsentDetails = obj.value(QLatin1String("unsent_details")).toInt();
 	upload.state = stateFromString(obj.value(QLatin1String("state")).toString());
 	upload.selected = obj.value(QLatin1String("selected")).toBool();
 	upload.fromRecording = obj.value(QLatin1String("from_recording")).toBool();
@@ -93,6 +118,7 @@ QueuedUpload fromJson(const QJsonObject &obj)
 	upload.size = obj.value(QLatin1String("size")).toInteger();
 	upload.modifiedMs = obj.value(QLatin1String("modified_ms")).toInteger();
 	upload.message = obj.value(QLatin1String("message")).toString();
+	upload.mediaId = obj.value(QLatin1String("media_id")).toInteger();
 	upload.guid = obj.value(QLatin1String("guid")).toString();
 	upload.uploadedAt =
 		QDateTime::fromString(obj.value(QLatin1String("uploaded_at")).toString(), Qt::ISODate).toLocalTime();

@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
@@ -320,6 +321,7 @@ RecordingRow::RecordingRow(const DockTheme *theme, QWidget *parent)
 	m_title->setTextFormat(Qt::PlainText);
 	m_meta->setProperty("vpRole", QStringLiteral("meta"));
 	m_meta->setTextFormat(Qt::PlainText);
+	setToolTip(text("VideoPress.Details.Hint"));
 	// The title and meta give way (eliding); the tag always shows in full.
 	m_tag->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
@@ -408,6 +410,14 @@ void RecordingRow::setJob(const UploadController::Job &job)
 	render();
 }
 
+void RecordingRow::setSiteName(const QString &name)
+{
+	if (m_siteName == name)
+		return;
+	m_siteName = name;
+	render();
+}
+
 void RecordingRow::setPoster(const QPixmap &poster)
 {
 	m_thumb->setPoster(poster);
@@ -418,11 +428,17 @@ QString RecordingRow::metaText() const
 	const QFileInfo info(m_job.path);
 	const QString size = dock_format::bytes(m_job.bytesTotal);
 	if (m_job.state == UploadController::State::Done)
-		return text("VideoPress.Meta.Uploaded").arg(dock_format::relative(m_job.uploadedAt), size);
+		return m_job.unsentDetails && m_job.message.isEmpty()
+			       ? text("VideoPress.Meta.SavingDetails")
+			       : text("VideoPress.Meta.Uploaded").arg(dock_format::relative(m_job.uploadedAt), size);
 	if (m_job.state == UploadController::State::Uploading && !m_job.source.fromRecording)
 		return text("VideoPress.Meta.UploadingFrom").arg(info.dir().dirName(), size);
 
 	QStringList parts = {info.suffix().toLower(), size};
+	if (!m_siteName.isEmpty())
+		parts.prepend(text("VideoPress.Meta.ToSite").arg(m_siteName));
+	if (m_job.privacy == videopress::Privacy::Private)
+		parts.prepend(text("VideoPress.Privacy.Private"));
 	if (!m_job.source.resolutionLabel.isEmpty())
 		parts.append(m_job.source.resolutionLabel);
 	return parts.join(QStringLiteral(" · "));
@@ -504,7 +520,8 @@ void RecordingRow::render()
 		m_link->setFullText(url);
 	}
 
-	const bool failed = m_job.state == State::Failed;
+	// An uploaded video can still have details that did not reach the site.
+	const bool failed = m_job.state == State::Failed || (done && !m_job.message.isEmpty());
 	m_errorRow->setVisible(failed);
 	if (failed)
 		m_error->setText(m_job.message);
@@ -521,13 +538,29 @@ void RecordingRow::paintEvent(QPaintEvent *)
 
 void RecordingRow::contextMenuEvent(QContextMenuEvent *event)
 {
+	using State = UploadController::State;
+	const bool busy = m_job.state == State::Uploading;
+	const bool fileExists = QFileInfo(m_job.path).isFile();
+
 	QMenu menu(this);
+	menu.setObjectName(QStringLiteral("vpRowMenu"));
+	connect(menu.addAction(text("VideoPress.Details.Edit")), &QAction::triggered, this,
+		&RecordingRow::editRequested);
 	QAction *show = menu.addAction(text("VideoPress.Upload.ShowFile"));
+	show->setEnabled(fileExists);
+	connect(show, &QAction::triggered, this, &RecordingRow::showFileRequested);
+	menu.addSeparator();
 	QAction *remove = menu.addAction(text("VideoPress.Upload.Remove"));
-	remove->setEnabled(m_job.state != UploadController::State::Uploading);
-	QAction *chosen = menu.exec(event->globalPos());
-	if (chosen == show)
-		emit showFileRequested();
-	else if (chosen == remove)
-		emit removeRequested();
+	remove->setEnabled(!busy);
+	connect(remove, &QAction::triggered, this, &RecordingRow::removeRequested);
+	QAction *deleteFile = menu.addAction(text("VideoPress.DeleteFile"));
+	deleteFile->setEnabled(fileExists && !busy && m_job.state != State::Queued);
+	connect(deleteFile, &QAction::triggered, this, &RecordingRow::deleteFileRequested);
+	menu.exec(event->globalPos());
+}
+
+void RecordingRow::mouseDoubleClickEvent(QMouseEvent *event)
+{
+	if (event->button() == Qt::LeftButton)
+		emit editRequested();
 }

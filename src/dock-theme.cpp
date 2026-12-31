@@ -207,13 +207,21 @@ QString DockTheme::styleSheet() const
 	background: %surface; border: 1px solid %divider; padding: 0 10px; min-height: 34px;
 }
 #vpDock QPushButton[vpRole="input"]:hover { border-color: %inputHover; background: %surface; }
-#vpDock QLineEdit {
+#vpDock QLineEdit, #vpDock QPlainTextEdit {
 	font-family: "%body"; font-size: 14px; color: %text; background: %surface;
 	border: 1px solid %divider; border-radius: 0; padding: 6px 10px; min-height: 20px;
 	selection-background-color: %selection;
 }
-#vpDock QLineEdit:hover { border-color: %inputHover; }
-#vpDock QLineEdit:focus { border-color: %accent; }
+#vpDock QLineEdit:hover, #vpDock QPlainTextEdit:hover, #vpDock QComboBox:hover { border-color: %inputHover; }
+#vpDock QLineEdit:focus, #vpDock QPlainTextEdit:focus, #vpDock QComboBox:focus { border-color: %accent; }
+#vpDock QPlainTextEdit { padding: 2px 6px; }
+#vpDock QComboBox {
+	font-family: "%body"; font-size: 14px; color: %text; background: %surface;
+	border: 1px solid %divider; border-radius: 0; padding: 6px 10px; min-height: 20px;
+}
+#vpDock QComboBox::drop-down { border: none; width: 24px; }
+#vpDock QComboBox:disabled { color: %n500; }
+#vpDock QComboBox QAbstractItemView { color: %text; background: %surface; selection-background-color: %selection; selection-color: %text; }
 
 #vpDock QLabel[vpTag="accent"] { background: %accent100; color: %accent800; font-size: 11px; padding: 2px 8px; }
 #vpDock QLabel[vpTag="neutral"] { background: %n100; color: %n800; font-size: 11px; padding: 2px 8px; }
@@ -228,7 +236,7 @@ QString DockTheme::styleSheet() const
 #vpDock QScrollBar::add-line:vertical, #vpDock QScrollBar::sub-line:vertical { height: 0; }
 #vpDock QScrollBar::add-page:vertical, #vpDock QScrollBar::sub-page:vertical { background: transparent; }
 
-QMenu#vpSiteMenu, QMenu#vpLimitsMenu { font-family: "%body"; font-size: 13px; }
+QMenu#vpSiteMenu, QMenu#vpOptionsMenu, QMenu#vpRowMenu { font-family: "%body"; font-size: 13px; }
 )");
 
 	QColor inputHover = text;

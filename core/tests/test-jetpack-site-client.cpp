@@ -5,8 +5,12 @@
 #include "mock-http-server.hpp"
 
 #include <QNetworkAccessManager>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTest>
 #include <QUrlQuery>
+
+#include <optional>
 
 using namespace videopress;
 
@@ -367,6 +371,51 @@ private slots:
 		for (const MockRequest &request : m_server->requests())
 			QVERIFY2(request.path.startsWith("/wp-json/"), request.path.constData());
 		QCOMPARE(m_server->requests().at(1).path, QByteArray("/wp-json/wp/v2/users/me?context=edit"));
+	}
+
+	void updatesOnlyTheGivenDetails()
+	{
+		m_server->setHandler([](const MockRequest &) {
+			return MockResponse{200, {}, "{\"code\":\"success\",\"data\":200}"};
+		});
+		JetpackSiteClient client(m_network, {m_server->baseUrl(), QStringLiteral("admin"),
+						     QStringLiteral("abcd"), QUrl()});
+		VideoUpdate update;
+		update.mediaId = 7;
+		update.guid = QStringLiteral("AbCd1234");
+		update.description = QStringLiteral("Olá\nsecond line");
+		update.privacy = Privacy::Private;
+		std::optional<ApiError> result;
+		client.updateVideo(update, [&](const ApiError &error) { result = error; });
+		QTRY_VERIFY(result);
+		QVERIFY(!result->isError());
+		const MockRequest request = m_server->requests().last();
+		QVERIFY(request.path.contains("/wpcom/v2/videopress/meta"));
+		QCOMPARE(request.header("content-type"), QByteArray("application/json"));
+		const QJsonObject expected{{QStringLiteral("id"), 7},
+					   {QStringLiteral("guid"), update.guid},
+					   {QStringLiteral("description"), *update.description},
+					   {QStringLiteral("privacy_setting"), 1}};
+		QCOMPARE(QJsonDocument::fromJson(request.body).object(), expected);
+	}
+
+	void reportsAnUpdateTheSiteDidNotConfirm()
+	{
+		MockResponse response{200, {}, "{}"};
+		m_server->setHandler([&](const MockRequest &) { return response; });
+		JetpackSiteClient client(m_network, {m_server->baseUrl(), QStringLiteral("admin"),
+						     QStringLiteral("abcd"), QUrl()});
+		std::optional<ApiError> result;
+		client.updateVideo({}, [&](const ApiError &error) { result = error; });
+		QTRY_VERIFY(result);
+		QVERIFY(result->isError());
+
+		// What Jetpack answers while it is still adding the video.
+		response = {500, {}, "{\"code\":\"error\",\"message\":\"This attachment cannot be updated yet.\"}"};
+		result.reset();
+		client.updateVideo({}, [&](const ApiError &error) { result = error; });
+		QTRY_VERIFY(result);
+		QVERIFY(result->isRetryable());
 	}
 
 	void routeUrlHandlesBothForms()
