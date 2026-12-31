@@ -48,6 +48,19 @@ MockResponse json(int status, const QByteArray &body)
 
 } // namespace
 
+// Notes the requests, and sends none of them.
+class RecordingNetwork : public QNetworkAccessManager {
+public:
+	QList<QNetworkRequest> requested;
+
+protected:
+	QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *body) override
+	{
+		requested.append(request);
+		return QNetworkAccessManager::createRequest(op, QNetworkRequest(QUrl(QStringLiteral("data:,"))), body);
+	}
+};
+
 class TestJetpackSiteClient : public QObject {
 	Q_OBJECT
 
@@ -277,6 +290,29 @@ private slots:
 		QCOMPARE(m_server->requests().first().header("cache-control"), QByteArray("no-cache"));
 	}
 
+	void neverUsesAnInsecureApiRoot()
+	{
+		// What a site behind a proxy may advertise, and what the settings file may hold.
+		const auto link = [](const char *url) {
+			return QByteArray("<") + url + R"(>; rel="https://api.w.org/")";
+		};
+		const QUrl base(QStringLiteral("https://example.com/"));
+		QCOMPARE(JetpackSiteClient::apiRootFromLinkHeader(link("http://example.com/wp-json/"), base).toString(),
+			 QStringLiteral("https://example.com/wp-json/"));
+		QCOMPARE(JetpackSiteClient::apiRootFromLinkHeader(link("https://a:b@example.com/wp-json/"), base)
+				 .toString(),
+			 QStringLiteral("https://example.com/wp-json/"));
+
+		RecordingNetwork network;
+		JetpackSiteClient client(&network, {QUrl(QStringLiteral("https://example.com")),
+						    QStringLiteral("admin"), QStringLiteral("secret"),
+						    QUrl(QStringLiteral("http://example.com/wp-json/"))});
+		client.verify([](const SiteVerification &, const ApiError &) {});
+		QCOMPARE(network.requested.size(), 1);
+		QCOMPARE(network.requested.first().url().scheme(), QStringLiteral("https"));
+		QVERIFY(network.requested.first().hasRawHeader("Authorization"));
+	}
+
 	void staleWordPressComLinkDoesNotOverrideOwnApi()
 	{
 		// The reported bug: a cached homepage from before a move to managed hosting still
@@ -454,6 +490,9 @@ private slots:
 			<< QStringLiteral("https://example.com/wp-admin/") << QStringLiteral("https://example.com");
 		QTest::newRow("query")
 			<< QStringLiteral("https://example.com/?p=1") << QStringLiteral("https://example.com");
+		QTest::newRow("user and password are dropped")
+			<< QStringLiteral("https://admin:secret@example.com/blog")
+			<< QStringLiteral("https://example.com/blog");
 		QTest::newRow("http rejected") << QStringLiteral("http://example.com") << QString();
 		QTest::newRow("http localhost")
 			<< QStringLiteral("http://localhost:8888") << QStringLiteral("http://localhost:8888");

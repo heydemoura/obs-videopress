@@ -448,6 +448,42 @@ private slots:
 		QCOMPARE(m_fake->uploads.value("upload1").data, contents);
 	}
 
+	void neverSendsTokensToAnotherServer_data()
+	{
+		QTest::addColumn<bool>("fromQueue");
+		QTest::newRow("address in the queue file") << true;
+		QTest::newRow("address in the reply") << false;
+	}
+
+	void neverSendsTokensToAnotherServer()
+	{
+		QFETCH(bool, fromQueue);
+		MockHttpServer other;
+		QVERIFY(other.listen());
+		const QUrl elsewhere = other.baseUrl().resolved(QUrl(QStringLiteral("/rest/v1.1/video-uploads/1/x")));
+
+		TusResumeState resume;
+		if (fromQueue) {
+			resume.uploadUrl = elsewhere;
+		} else {
+			m_fake->setInterceptor([elsewhere](const MockRequest &) -> std::optional<MockResponse> {
+				MockResponse created{201, {}, {}};
+				created.withHeader("Location", elsewhere.toEncoded())
+					.withHeader("x-videopress-upload-key-token", "key-token");
+				return created;
+			});
+		}
+
+		TusUpload upload(m_network, options(writeFile(pattern(1500))), m_fake->tokenProvider(), resume);
+		QSignalSpy finished(&upload, &TusUpload::finished);
+		QSignalSpy failed(&upload, &TusUpload::failed);
+		upload.start();
+		QVERIFY(QTest::qWaitFor([&] { return finished.count() + failed.count() > 0; }, 5000));
+		// Starts over when only the queue was wrong; gives up when the service itself is.
+		QCOMPARE(finished.count(), fromQueue ? 1 : 0);
+		QVERIFY(other.requests().isEmpty());
+	}
+
 	void quotaRejectionIsTerminal()
 	{
 		m_fake->setInterceptor([](const MockRequest &request) -> std::optional<MockResponse> {

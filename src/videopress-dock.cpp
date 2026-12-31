@@ -72,6 +72,7 @@ QString takeObsString(char *value)
 QLabel *roleLabel(const QString &content, const char *role, QWidget *parent)
 {
 	auto *label = new QLabel(content, parent);
+	label->setTextFormat(Qt::PlainText); // some show what a site or a server said
 	label->setProperty("vpRole", QString::fromLatin1(role));
 	return label;
 }
@@ -183,6 +184,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	sitesEmptyLayout->addWidget(m_emptyError);
 
 	// — Site field: label, picker (name + domain + chevron), add, remove ————————
+	m_siteName->setTextFormat(Qt::PlainText); // the site chose it
 	m_siteName->setFont(DockTheme::bodyFont(14, QFont::Medium));
 	m_siteDomain->setFont(DockTheme::bodyFont(13));
 	for (QWidget *w : {static_cast<QWidget *>(m_siteName), static_cast<QWidget *>(m_siteDomain),
@@ -532,6 +534,12 @@ void VideoPressDock::addSite(const QString &address)
 		return;
 	m_emptyAddress->clear();
 	const SiteEntry site = dialog.site();
+	// Added again with another user or address: the old password must not stay behind.
+	if (const SiteEntry *old = m_settings->site(site.blogId)) {
+		const QString oldAccount = credential_store::accountFor(old->siteUrl, old->username);
+		if (oldAccount != credential_store::accountFor(site.siteUrl, site.username))
+			credential_store::remove(oldAccount);
+	}
 	m_settings->upsertSite(site);
 	selectSite(site.blogId);
 }
@@ -542,9 +550,11 @@ void VideoPressDock::removeSite()
 	const SiteEntry *site = m_settings->site(blogId);
 	if (!site)
 		return;
-	const auto answer = QMessageBox::question(this, text("VideoPress.RemoveSite"),
-						  text("VideoPress.RemoveSite.Confirm").arg(site->name));
-	if (answer != QMessageBox::Yes)
+	QMessageBox box(QMessageBox::Question, text("VideoPress.RemoveSite"),
+			text("VideoPress.RemoveSite.Confirm").arg(site->name), QMessageBox::Yes | QMessageBox::No,
+			this);
+	box.setTextFormat(Qt::PlainText);
+	if (box.exec() != QMessageBox::Yes)
 		return;
 	credential_store::remove(credential_store::accountFor(site->siteUrl, site->username));
 	m_settings->removeSite(blogId);

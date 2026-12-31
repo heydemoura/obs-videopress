@@ -134,6 +134,10 @@ void TusUpload::start()
 		return;
 	}
 
+	// The address was read from the queue file, and gets the tokens and the video.
+	if (!m_resume.isEmpty() && !isOnUploadService(m_resume.uploadUrl))
+		m_resume = TusResumeState();
+
 	if (m_resume.isEmpty())
 		mintToken([this](const QString &jwt) { createUpload(jwt); });
 	else
@@ -192,6 +196,13 @@ QNetworkRequest TusUpload::baseRequest(const QUrl &url, const QString &token) co
 	return request;
 }
 
+bool TusUpload::isOnUploadService(const QUrl &url) const
+{
+	const QUrl &service = m_options.apiBase;
+	return url.isValid() && url.scheme() == service.scheme() && url.host() == service.host() &&
+	       url.port() == service.port() && url.userInfo().isEmpty();
+}
+
 void TusUpload::track(QNetworkReply *reply)
 {
 	m_reply = reply;
@@ -238,8 +249,14 @@ void TusUpload::onCreateFinished(QNetworkReply *reply)
 		return;
 	}
 
+	const QUrl uploadUrl = reply->url().resolved(QUrl::fromEncoded(location));
+	if (!isOnUploadService(uploadUrl)) {
+		fail(ApiError::protocol(QStringLiteral("Upload was created on an unexpected server")));
+		return;
+	}
+
 	m_resume = TusResumeState();
-	m_resume.uploadUrl = reply->url().resolved(QUrl::fromEncoded(location));
+	m_resume.uploadUrl = uploadUrl;
 	setKeyToken(QString::fromUtf8(keyToken));
 	emit resumeStateChanged(m_resume);
 	sendNextChunk();

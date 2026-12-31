@@ -508,7 +508,8 @@ void UploadController::onDetailsSent(int id, const videopress::VideoUpdate &upda
 		job->detailsAttempts = 0;
 	} else {
 		obs_log(LOG_WARNING, "saving the details of %s failed: HTTP %d %s: %s", job->guid.toUtf8().constData(),
-			error.httpStatus, error.code.toUtf8().constData(), error.message.toUtf8().constData());
+			error.httpStatus, error.code.simplified().toUtf8().constData(),
+			error.message.simplified().toUtf8().constData());
 		++job->detailsAttempts;
 		// Right after an upload the site may still be adding the video.
 		if (error.isRetryable() &&
@@ -688,8 +689,8 @@ void UploadController::retryOrFail(Job &job, const ApiError &error)
 {
 	obs_log(LOG_WARNING, "upload of %s failed at %lld of %lld bytes: HTTP %d %s: %s",
 		QFileInfo(job.path).fileName().toUtf8().constData(), static_cast<long long>(job.resume.offset),
-		static_cast<long long>(job.bytesTotal), error.httpStatus, error.code.toUtf8().constData(),
-		error.message.toUtf8().constData());
+		static_cast<long long>(job.bytesTotal), error.httpStatus, error.code.simplified().toUtf8().constData(),
+		error.message.simplified().toUtf8().constData());
 
 	++job.attempts;
 	if (error.isRetryable() && (error.kind == ErrorKind::Network || job.attempts <= kMaxServerAttempts)) {
