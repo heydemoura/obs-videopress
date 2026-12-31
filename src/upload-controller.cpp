@@ -12,14 +12,20 @@
 
 #include <obs-module.h>
 
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRandomGenerator>
+
+#include <algorithm>
 
 using videopress::ApiError;
+using videopress::ErrorKind;
 using videopress::JetpackSiteClient;
+using videopress::QueuedUpload;
 using videopress::TusUpload;
 
 namespace {
@@ -27,6 +33,97 @@ namespace {
 constexpr int kProcessingPollMs = 20 * 1000;
 constexpr qint64 kProcessingPollGiveUpSecs = 3 * 60 * 60;
 constexpr qint64 kRateWarmupMs = 3000;
+// A lost connection is retried until it is back. A server that keeps failing is not.
+constexpr int kMaxServerAttempts = 10;
+
+qint64 modifiedMs(const QFileInfo &info)
+{
+	return info.lastModified().toMSecsSinceEpoch();
+}
+
+// An upload that is running is saved as queued: that is what it is after a restart.
+QueuedUpload toStored(const UploadController::Job &job)
+{
+	using State = UploadController::State;
+	QueuedUpload upload;
+	switch (job.state) {
+	case State::Pending:
+		upload.state = QueuedUpload::State::Pending;
+		break;
+	case State::Queued:
+	case State::Uploading:
+		upload.state = QueuedUpload::State::Queued;
+		break;
+	case State::Done:
+		upload.state = QueuedUpload::State::Done;
+		break;
+	case State::Failed:
+		upload.state = QueuedUpload::State::Failed;
+		break;
+	case State::Cancelled:
+		upload.state = QueuedUpload::State::Cancelled;
+		break;
+	}
+	upload.path = job.path;
+	upload.title = job.title;
+	upload.blogId = job.blogId;
+	upload.selected = job.selected;
+	upload.fromRecording = job.source.fromRecording;
+	upload.durationMs = job.source.durationMs;
+	upload.resolutionLabel = job.source.resolutionLabel;
+	upload.size = job.bytesTotal;
+	upload.modifiedMs = job.modifiedMs;
+	upload.message = job.message;
+	upload.guid = job.guid;
+	upload.uploadedAt = job.uploadedAt;
+	upload.processing = job.processing == UploadController::Processing::Processing;
+	upload.ready = job.processing == UploadController::Processing::Ready;
+	upload.posterUrl = job.posterUrl;
+	upload.resume = job.resume;
+	return upload;
+}
+
+UploadController::Job fromStored(const QueuedUpload &upload)
+{
+	using State = UploadController::State;
+	using Processing = UploadController::Processing;
+	UploadController::Job job;
+	switch (upload.state) {
+	case QueuedUpload::State::Pending:
+		job.state = State::Pending;
+		break;
+	case QueuedUpload::State::Queued:
+		job.state = State::Queued;
+		break;
+	case QueuedUpload::State::Done:
+		job.state = State::Done;
+		if (upload.ready)
+			job.processing = Processing::Ready;
+		else if (upload.processing)
+			job.processing = Processing::Processing;
+		break;
+	case QueuedUpload::State::Failed:
+		job.state = State::Failed;
+		break;
+	case QueuedUpload::State::Cancelled:
+		job.state = State::Cancelled;
+		break;
+	}
+	job.path = upload.path;
+	job.title = upload.title;
+	job.blogId = upload.blogId;
+	job.selected = upload.selected;
+	job.source = {upload.fromRecording, upload.durationMs, upload.resolutionLabel};
+	job.bytesTotal = upload.size;
+	job.bytesSent = job.state == State::Done ? upload.size : upload.resume.offset;
+	job.modifiedMs = upload.modifiedMs;
+	job.message = upload.message;
+	job.guid = upload.guid;
+	job.uploadedAt = upload.uploadedAt;
+	job.posterUrl = upload.posterUrl;
+	job.resume = upload.resume;
+	return job;
+}
 
 QString describe(const ApiError &error)
 {
@@ -53,10 +150,16 @@ QString describe(const ApiError &error)
 
 } // namespace
 
-UploadController::UploadController(videopress::SettingsStore *settings, QObject *parent)
+UploadController::UploadController(videopress::SettingsStore *settings, const QString &queuePath, QObject *parent)
 	: QObject(parent),
-	  m_settings(settings)
+	  m_settings(settings),
+	  m_store(queuePath),
+	  m_retryDelay([](int attempt) {
+		  return videopress::retryDelayMs(attempt, QRandomGenerator::global()->generateDouble());
+	  })
 {
+	m_retryTimer.setSingleShot(true);
+	connect(&m_retryTimer, &QTimer::timeout, this, &UploadController::pump);
 	m_processingPoll.setInterval(kProcessingPollMs);
 	connect(&m_processingPoll, &QTimer::timeout, this, &UploadController::pollProcessing);
 }
@@ -65,6 +168,74 @@ UploadController::~UploadController()
 {
 	delete m_upload;
 	delete m_client;
+}
+
+void UploadController::restore()
+{
+	if (m_restored)
+		return;
+	QList<QueuedUpload> uploads;
+	QString error;
+	if (!m_store.load(&uploads, &error)) {
+		// Keep the unreadable file for a look: the next save would replace it.
+		obs_log(LOG_WARNING, "could not read the upload queue: %s", error.toUtf8().constData());
+		const QString aside = m_store.filePath() + QStringLiteral(".unreadable");
+		QFile::remove(aside);
+		QFile::rename(m_store.filePath(), aside);
+	}
+	m_restored = true;
+
+	bool processing = false;
+	for (const QueuedUpload &upload : uploads) {
+		Job job = fromStored(upload);
+		job.id = m_nextId++;
+		processing = processing || job.processing == Processing::Processing;
+		m_jobs.append(job);
+		emit jobAdded(job.id);
+	}
+	if (processing) {
+		m_processingPoll.start();
+		pollProcessing();
+	}
+	pump();
+}
+
+void UploadController::shutdown()
+{
+	m_shutdown = true;
+	m_retryTimer.stop();
+	m_processingPoll.stop();
+	delete m_upload; // silent: the job stays Uploading, which is saved as queued
+	delete m_client;
+	m_activeId = 0;
+	persist();
+}
+
+void UploadController::persist()
+{
+	if (!m_restored)
+		return; // the saved queue has not been read yet
+	QList<QueuedUpload> uploads;
+	uploads.reserve(m_jobs.size());
+	for (const Job &job : m_jobs)
+		uploads.append(toStored(job));
+	QString error;
+	if (!m_store.save(uploads, &error))
+		obs_log(LOG_WARNING, "could not save the upload queue: %s", error.toUtf8().constData());
+}
+
+void UploadController::changed(int id)
+{
+	persist();
+	emit jobChanged(id);
+}
+
+void UploadController::fail(Job &job, const QString &message)
+{
+	job.state = State::Failed;
+	job.message = message;
+	job.retryAtMs = 0;
+	changed(job.id);
 }
 
 bool UploadController::isSelectable(const Job &job)
@@ -81,8 +252,11 @@ int UploadController::add(const QString &path, const QString &title, qint64 blog
 	job.blogId = blogId;
 	job.source = source;
 	job.selected = !start; // a new recording is ticked, ready for "Upload"
-	job.bytesTotal = QFileInfo(path).size();
+	const QFileInfo info(path);
+	job.bytesTotal = info.size();
+	job.modifiedMs = modifiedMs(info);
 	m_jobs.append(job);
+	persist();
 	emit jobAdded(job.id);
 	if (start)
 		this->start(job.id, blogId);
@@ -100,8 +274,22 @@ void UploadController::start(int id, qint64 blogId)
 	job->selected = false;
 	job->message.clear();
 	job->etaSeconds = -1;
+	job->attempts = 0;
+	job->retryAtMs = 0;
 
-	if (job->bytesTotal > kMaxUploadBytes) {
+	// The user asked for this file as it is now, so an edited file starts over.
+	const QFileInfo info(job->path);
+	if (info.isFile() && (info.size() != job->bytesTotal || modifiedMs(info) != job->modifiedMs)) {
+		job->resume = {};
+		job->bytesSent = 0;
+		job->bytesTotal = info.size();
+		job->modifiedMs = modifiedMs(info);
+	}
+
+	if (!info.isFile()) {
+		job->state = State::Failed;
+		job->message = QStringLiteral("The file is no longer at %1.").arg(info.absolutePath());
+	} else if (job->bytesTotal > kMaxUploadBytes) {
 		job->state = State::Failed;
 		job->message = QStringLiteral("Larger than the 6 GB upload limit. Turn on automatic file splitting in "
 					      "Settings → Output → Recording, or lower the bitrate.");
@@ -111,7 +299,7 @@ void UploadController::start(int id, qint64 blogId)
 	} else {
 		job->state = State::Queued;
 	}
-	emit jobChanged(id);
+	changed(id);
 	pump();
 }
 
@@ -137,7 +325,8 @@ void UploadController::cancel(int id)
 	}
 	if (job->state == State::Queued) {
 		job->state = State::Cancelled;
-		emit jobChanged(id);
+		job->retryAtMs = 0;
+		changed(id);
 	}
 }
 
@@ -160,6 +349,7 @@ void UploadController::remove(int id)
 	if (id == m_activeId)
 		cancel(id);
 	m_jobs.removeIf([id](const Job &job) { return job.id == id; });
+	persist();
 	emit jobRemoved(id);
 }
 
@@ -169,7 +359,7 @@ void UploadController::setSelected(int id, bool selected)
 	if (!job || !isSelectable(*job) || job->selected == selected)
 		return;
 	job->selected = selected;
-	emit jobChanged(id);
+	changed(id);
 }
 
 void UploadController::setPaused(bool paused)
@@ -203,14 +393,22 @@ UploadController::Job *UploadController::find(int id)
 void UploadController::pump()
 {
 	// Uploads already running are not interrupted by a pause; new ones wait.
-	if (m_activeId || m_paused)
+	if (m_activeId || m_paused || m_shutdown)
 		return;
+	// A job waiting for its retry does not hold up the ones behind it.
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	qint64 nextRetryMs = 0;
 	for (Job &job : m_jobs) {
-		if (job.state == State::Queued) {
+		if (job.state != State::Queued)
+			continue;
+		if (job.retryAtMs <= now) {
 			begin(job);
 			return;
 		}
+		nextRetryMs = nextRetryMs ? std::min(nextRetryMs, job.retryAtMs) : job.retryAtMs;
 	}
+	if (nextRetryMs)
+		m_retryTimer.start(int(nextRetryMs - now));
 }
 
 void UploadController::begin(Job &job)
@@ -219,24 +417,35 @@ void UploadController::begin(Job &job)
 	const QString password =
 		site ? credential_store::load(credential_store::accountFor(site->siteUrl, site->username)) : QString();
 	if (!site || password.isEmpty()) {
-		job.state = State::Failed;
-		job.message = QStringLiteral("No saved password for this site. Remove the site and add it again.");
-		emit jobChanged(job.id);
+		fail(job, QStringLiteral("No saved password for this site. Remove the site and add it again."));
+		pump();
+		return;
+	}
+	const QFileInfo info(job.path);
+	if (!info.isFile()) {
+		fail(job, QStringLiteral("The file is no longer at %1.").arg(info.absolutePath()));
+		pump();
+		return;
+	}
+	if (info.size() != job.bytesTotal || modifiedMs(info) != job.modifiedMs) {
+		fail(job, QStringLiteral("The file changed after it was queued. Retry to upload the new version."));
 		pump();
 		return;
 	}
 
 	m_activeId = job.id;
 	job.state = State::Uploading;
+	job.retryAtMs = 0;
+	job.etaSeconds = -1;
 	m_rateClock.start();
 	m_rateStartBytes = job.resume.offset;
-	emit jobChanged(job.id);
+	changed(job.id);
 
 	const QByteArray userAgent = QByteArrayLiteral("obs-videopress/") + PLUGIN_VERSION;
 	m_client = new JetpackSiteClient(&m_network, {site->siteUrl, site->username, password, site->apiRoot}, this);
 	m_client->setUserAgent(userAgent);
 
-	videopress::TusUploadOptions options;
+	videopress::TusUploadOptions options = m_uploadDefaults;
 	options.filePath = job.path;
 	options.blogId = job.blogId;
 	options.userAgent = userAgent;
@@ -258,8 +467,12 @@ void UploadController::begin(Job &job)
 		emit jobChanged(id);
 	});
 	connect(m_upload, &TusUpload::resumeStateChanged, this, [this, id](const videopress::TusResumeState &state) {
-		if (Job *j = find(id))
+		if (Job *j = find(id)) {
+			if (state.offset > j->resume.offset)
+				j->attempts = 0;
 			j->resume = state;
+			persist();
+		}
 	});
 	connect(m_upload, &TusUpload::finished, this, [this, id](const videopress::TusUploadResult &result) {
 		if (Job *j = find(id)) {
@@ -270,28 +483,55 @@ void UploadController::begin(Job &job)
 			j->processing = Processing::Processing;
 			obs_log(LOG_INFO, "uploaded %s as %s", QFileInfo(j->path).fileName().toUtf8().constData(),
 				result.guid.toUtf8().constData());
-			emit jobChanged(id);
+			changed(id);
 			if (!m_processingPoll.isActive())
 				m_processingPoll.start();
 		}
 		finishActive();
 	});
 	connect(m_upload, &TusUpload::failed, this, [this, id](const ApiError &error) {
-		if (Job *j = find(id)) {
-			j->state = error.kind == videopress::ErrorKind::Cancelled ? State::Cancelled : State::Failed;
-			j->message = j->state == State::Cancelled ? QString() : describe(error);
-			if (j->state == State::Failed)
-				obs_log(LOG_WARNING, "upload of %s failed at %lld of %lld bytes: HTTP %d %s: %s",
-					QFileInfo(j->path).fileName().toUtf8().constData(),
-					static_cast<long long>(j->resume.offset), static_cast<long long>(j->bytesTotal),
-					error.httpStatus, error.code.toUtf8().constData(),
-					j->message.toUtf8().constData());
-			emit jobChanged(id);
-		}
+		onUploadFailed(id, error);
 		finishActive();
 	});
 
 	m_upload->start();
+}
+
+void UploadController::onUploadFailed(int id, const ApiError &error)
+{
+	Job *job = find(id);
+	if (!job)
+		return;
+	if (error.kind == ErrorKind::Cancelled) {
+		job->state = State::Cancelled;
+		job->message.clear();
+		changed(id);
+		return;
+	}
+	obs_log(LOG_WARNING, "upload of %s failed at %lld of %lld bytes: HTTP %d %s: %s",
+		QFileInfo(job->path).fileName().toUtf8().constData(), static_cast<long long>(job->resume.offset),
+		static_cast<long long>(job->bytesTotal), error.httpStatus, error.code.toUtf8().constData(),
+		error.message.toUtf8().constData());
+
+	++job->attempts;
+	if (error.isRetryable() && (error.kind == ErrorKind::Network || job->attempts <= kMaxServerAttempts)) {
+		job->state = State::Queued;
+		job->bytesSent = job->resume.offset;
+		job->retryAtMs = QDateTime::currentMSecsSinceEpoch() + m_retryDelay(job->attempts);
+		changed(id);
+		return;
+	}
+
+	const QString message = describe(error);
+	const qint64 blogId = job->blogId;
+	fail(*job, message);
+	if (error.needsReconnect()) {
+		// The rest of this site's queue would be rejected the same way.
+		for (Job &other : m_jobs) {
+			if (other.state == State::Queued && other.blogId == blogId)
+				fail(other, message);
+		}
+	}
 }
 
 void UploadController::finishActive()
@@ -317,7 +557,7 @@ void UploadController::pollProcessing()
 			continue;
 		if (job.uploadedAt.secsTo(QDateTime::currentDateTime()) > kProcessingPollGiveUpSecs) {
 			job.processing = Processing::Unknown;
-			emit jobChanged(job.id);
+			changed(job.id);
 			continue;
 		}
 		waiting = true;
@@ -338,7 +578,7 @@ void UploadController::pollProcessing()
 			if (status == 403 || status == 404) {
 				// Private video or site: the public endpoint can't tell us. Stop asking.
 				j->processing = Processing::Unknown;
-				emit jobChanged(id);
+				changed(id);
 				return;
 			}
 			const QJsonObject video = QJsonDocument::fromJson(reply->readAll()).object();
@@ -351,7 +591,7 @@ void UploadController::pollProcessing()
 				j->source.durationMs = video.value(QLatin1String("duration")).toInteger();
 			if (video.value(QLatin1String("finished")).toBool())
 				j->processing = Processing::Ready;
-			emit jobChanged(id);
+			changed(id);
 		});
 	}
 	if (!waiting)

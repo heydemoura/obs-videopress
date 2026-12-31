@@ -99,6 +99,12 @@ void updatePause()
 void onFrontendEvent(enum obs_frontend_event event, void *)
 {
 	switch (event) {
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		// OBS may already be streaming (--startstreaming): settle the pause first.
+		updatePause();
+		if (g_uploads)
+			g_uploads->restore();
+		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
 		updatePause();
@@ -113,6 +119,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_dock->applyTheme();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		if (g_uploads)
+			g_uploads->shutdown();
 		saveSettings();
 		break;
 	default:
@@ -144,7 +152,7 @@ bool obs_module_load(void)
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	DockTheme::loadBundledFonts();
 
-	auto *dock = new VideoPressDock(g_settings, saveSettings, mainWindow);
+	auto *dock = new VideoPressDock(g_settings, moduleConfigPath("queue.json"), saveSettings, mainWindow);
 	if (!obs_frontend_add_dock_by_id(kDockId, obs_module_text("VideoPress.Dock"), dock)) {
 		obs_log(LOG_ERROR, "could not add the VideoPress dock");
 		delete dock;

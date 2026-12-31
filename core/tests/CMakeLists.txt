@@ -11,7 +11,7 @@ set_target_properties(videopress-test-support PROPERTIES AUTOMOC ON)
 foreach(
   _test
   IN
-  ITEMS test-api-error test-jetpack-site-client test-oauth test-settings-store test-tus-upload
+  ITEMS test-api-error test-jetpack-site-client test-oauth test-settings-store test-tus-upload test-upload-queue-store
 )
   add_executable(${_test} ${_test}.cpp)
   target_link_libraries(${_test} PRIVATE videopress-core videopress-test-support Qt6::Test)
@@ -19,3 +19,18 @@ foreach(
   add_test(NAME ${_test} COMMAND ${_test})
   set_tests_properties(${_test} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endforeach()
+
+# The plugin's upload queue only needs libobs for logging, so it runs here too, with stand-ins
+# for the OBS headers and the keychain.
+set(_plugin_src "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+add_executable(
+  test-upload-controller
+  test-upload-controller.cpp
+  "${_plugin_src}/upload-controller.cpp"
+  "${_plugin_src}/upload-controller.hpp"
+)
+target_include_directories(test-upload-controller PRIVATE stubs "${_plugin_src}")
+target_link_libraries(test-upload-controller PRIVATE videopress-core videopress-test-support Qt6::Test)
+set_target_properties(test-upload-controller PROPERTIES AUTOMOC ON)
+add_test(NAME test-upload-controller COMMAND test-upload-controller)
+set_tests_properties(test-upload-controller PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

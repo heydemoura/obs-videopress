@@ -1,0 +1,332 @@
+// SPDX-FileCopyrightText: 2026 Automattic Inc. and obs-videopress contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "upload-controller.hpp"
+
+#include "credential-store.hpp"
+#include "mock-http-server.hpp"
+
+#include <settings-store.hpp>
+
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <memory>
+#include <optional>
+
+using namespace videopress;
+
+// Stand-in for the OS keychain.
+namespace credential_store {
+bool isPersistent()
+{
+	return true;
+}
+bool save(const QString &, const QString &, QString *)
+{
+	return true;
+}
+QString load(const QString &)
+{
+	return QStringLiteral("password");
+}
+void remove(const QString &) {}
+} // namespace credential_store
+
+namespace {
+
+constexpr qint64 kBlogId = 42;
+constexpr qint64 kOtherBlogId = 43;
+
+using State = UploadController::State;
+
+} // namespace
+
+// Runs the queue against a fake site (which mints the upload tokens) and a fake upload service.
+class TestUploadController : public QObject {
+	Q_OBJECT
+
+private:
+	std::unique_ptr<QTemporaryDir> m_dir;
+	std::unique_ptr<MockHttpServer> m_server;
+	std::unique_ptr<SettingsStore> m_settings;
+	std::unique_ptr<UploadController> m_queue;
+
+	QHash<QByteArray, QByteArray> m_uploaded; // key -> bytes
+	QHash<QByteArray, qint64> m_lengths;
+	int m_created = 0;
+	std::function<std::optional<MockResponse>(const MockRequest &)> m_intercept;
+
+	MockResponse handle(const MockRequest &request)
+	{
+		if (m_intercept) {
+			if (std::optional<MockResponse> response = m_intercept(request))
+				return *response;
+		}
+		if (request.path.contains("upload-jwt")) {
+			const qint64 blogId = request.path.startsWith("/other") ? kOtherBlogId : kBlogId;
+			return MockResponse{
+				200,
+				{},
+				"{\"upload_token\":\"jwt\",\"upload_blog_id\":" + QByteArray::number(blogId) + "}"};
+		}
+		const qsizetype slash = request.path.lastIndexOf('/');
+		const QByteArray key = request.path.mid(slash + 1);
+		if (request.header("x-http-method-override").isEmpty()) {
+			const QByteArray created = "key" + QByteArray::number(++m_created);
+			m_uploaded.insert(created, {});
+			m_lengths.insert(created, request.header("upload-length").toLongLong());
+			MockResponse response{201, {}, {}};
+			response.withHeader("Location", request.path + '/' + created)
+				.withHeader("x-videopress-upload-key-token", "token");
+			return response;
+		}
+		if (!m_uploaded.contains(key))
+			return MockResponse{404, {}, {}};
+		const bool patch = request.header("x-http-method-override") == "PATCH";
+		if (patch) {
+			if (request.header("upload-offset").toLongLong() != m_uploaded[key].size())
+				return MockResponse{409, {}, {}};
+			m_uploaded[key].append(request.body);
+		}
+		MockResponse response{patch ? 204 : 200, {}, {}};
+		response.withHeader("Upload-Offset", QByteArray::number(m_uploaded[key].size()))
+			.withHeader("x-videopress-upload-key-token", "token");
+		if (m_uploaded[key].size() == m_lengths[key])
+			response.withHeader("x-videopress-upload-guid", "guid" + key);
+		return response;
+	}
+
+	QString queuePath() const { return m_dir->filePath(QStringLiteral("queue.json")); }
+
+	QString writeFile(const QByteArray &contents, const QString &name = QStringLiteral("take.mp4"))
+	{
+		const QString path = m_dir->filePath(name);
+		QFile file(path);
+		if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
+			qFatal("cannot write test file");
+		return path;
+	}
+
+	// A new OBS session: a new controller that reads the queue the last one left.
+	void startSession(bool paused = false)
+	{
+		m_queue = std::make_unique<UploadController>(m_settings.get(), queuePath());
+		TusUploadOptions defaults;
+		defaults.apiBase = m_server->baseUrl();
+		defaults.chunkSize = 1000;
+		defaults.chunkRetryDelaysMs = {};
+		m_queue->setUploadDefaults(defaults);
+		m_queue->setRetryDelay([](int) { return 20; });
+		m_queue->setPaused(paused);
+		m_queue->restore();
+	}
+
+	State stateOf(int id) const { return m_queue->job(id)->state; }
+	const UploadController::Job &only() const { return m_queue->jobs().first(); }
+
+private slots:
+	void init()
+	{
+		m_dir = std::make_unique<QTemporaryDir>();
+		m_uploaded.clear();
+		m_lengths.clear();
+		m_created = 0;
+		m_intercept = nullptr;
+		m_server = std::make_unique<MockHttpServer>();
+		QVERIFY(m_server->listen());
+		m_server->setHandler([this](const MockRequest &request) { return handle(request); });
+
+		m_settings = std::make_unique<SettingsStore>(m_dir->filePath(QStringLiteral("settings.json")));
+		SiteEntry site;
+		site.siteUrl = m_server->baseUrl();
+		site.username = QStringLiteral("admin");
+		site.blogId = kBlogId;
+		site.apiRoot = m_server->baseUrl().resolved(QUrl(QStringLiteral("/wp-json/")));
+		m_settings->upsertSite(site);
+		site.blogId = kOtherBlogId;
+		site.apiRoot = m_server->baseUrl().resolved(QUrl(QStringLiteral("/other/wp-json/")));
+		m_settings->upsertSite(site);
+	}
+
+	void cleanup() { m_queue.reset(); }
+
+	void resumesAfterClosingObsMidUpload()
+	{
+		const QByteArray contents(3500, 'v');
+		startSession();
+		// OBS closes when the second chunk arrives.
+		bool closing = false;
+		m_intercept = [&](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.header("upload-offset") == "1000" && !closing) {
+				closing = true;
+				QMetaObject::invokeMethod(m_queue.get(), &UploadController::shutdown,
+							  Qt::QueuedConnection);
+				return MockResponse{503, {}, {}};
+			}
+			return std::nullopt;
+		};
+		m_queue->add(writeFile(contents), QStringLiteral("Take"), kBlogId, true);
+		QTRY_VERIFY(closing);
+		QTest::qWait(100);
+		QVERIFY(only().guid.isEmpty());
+		m_queue.reset();
+
+		startSession();
+		QCOMPARE(m_queue->jobs().size(), 1);
+		QCOMPARE(only().title, QStringLiteral("Take"));
+		QCOMPARE(only().bytesSent, qint64(1000));
+		QTRY_COMPARE(only().state, State::Done);
+		QCOMPARE(m_created, 1); // continued, not started over
+		QCOMPARE(m_uploaded.value("key1"), contents);
+		m_queue.reset();
+
+		startSession();
+		QCOMPARE(only().state, State::Done);
+		QCOMPARE(only().guid, QStringLiteral("guidkey1"));
+	}
+
+	void survivesACrash()
+	{
+		startSession();
+		m_intercept = [](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.header("upload-offset") == "2000")
+				return MockResponse{503, {}, {}};
+			return std::nullopt;
+		};
+		m_queue->setRetryDelay([](int) { return 60000; });
+		const int id = m_queue->add(writeFile(QByteArray(3500, 'v')), QStringLiteral("Take"), kBlogId, true);
+		QTRY_COMPARE(m_queue->job(id)->attempts, 1);
+		m_queue.reset(); // no shutdown()
+		m_intercept = nullptr;
+
+		startSession();
+		QCOMPARE(only().bytesSent, qint64(2000));
+		QTRY_COMPARE(only().state, State::Done);
+		QCOMPARE(m_created, 1);
+	}
+
+	void retriesServerErrorsWithoutHoldingUpTheQueue()
+	{
+		startSession();
+		int failures = 0;
+		m_intercept = [&](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.header("upload-length") == "10" && failures < 3) {
+				++failures;
+				return MockResponse{502, {}, {}};
+			}
+			return std::nullopt;
+		};
+		const int flaky = m_queue->add(writeFile(QByteArray(10, 'a'), QStringLiteral("a.mp4")),
+					       QStringLiteral("A"), kBlogId, true);
+		const int fine = m_queue->add(writeFile(QByteArray(20, 'b'), QStringLiteral("b.mp4")),
+					      QStringLiteral("B"), kBlogId, true);
+		// The second upload finishes while the first is waiting for its turn to retry.
+		bool overtaken = false;
+		connect(m_queue.get(), &UploadController::jobChanged, this, [&](int id) {
+			if (id == fine && stateOf(fine) == State::Done)
+				overtaken = stateOf(flaky) == State::Queued && m_queue->job(flaky)->retryAtMs > 0;
+		});
+		QTRY_COMPARE(stateOf(flaky), State::Done);
+		QVERIFY(overtaken);
+		QCOMPARE(failures, 3);
+	}
+
+	void givesUpOnAServerThatKeepsFailing()
+	{
+		startSession();
+		m_queue->setRetryDelay([](int) { return 0; });
+		m_intercept = [](const MockRequest &request) -> std::optional<MockResponse> {
+			if (!request.header("upload-length").isEmpty())
+				return MockResponse{500, {}, {}};
+			return std::nullopt;
+		};
+		const int id = m_queue->add(writeFile("video"), QStringLiteral("Take"), kBlogId, true);
+		QTRY_COMPARE(stateOf(id), State::Failed);
+		QCOMPARE(m_queue->job(id)->attempts, 11);
+		QVERIFY(!m_queue->job(id)->message.isEmpty());
+	}
+
+	void rejectedPasswordFailsOnlyThatSitesQueue()
+	{
+		startSession(true);
+		m_intercept = [](const MockRequest &request) -> std::optional<MockResponse> {
+			if (request.path.startsWith("/wp-json"))
+				return MockResponse{401, {}, "{\"code\":\"incorrect_password\",\"message\":\"No\"}"};
+			return std::nullopt;
+		};
+		const QString path = writeFile("video");
+		const int first = m_queue->add(path, QStringLiteral("1"), kBlogId, true);
+		const int second = m_queue->add(path, QStringLiteral("2"), kBlogId, true);
+		const int other = m_queue->add(path, QStringLiteral("3"), kOtherBlogId, true);
+		m_queue->setPaused(false);
+		QTRY_COMPARE(stateOf(other), State::Done);
+		QCOMPARE(stateOf(first), State::Failed);
+		QCOMPARE(stateOf(second), State::Failed);
+	}
+
+	void doesNotMixTwoVersionsOfAFile()
+	{
+		startSession(true);
+		const QString path = writeFile(QByteArray(1500, 'a'));
+		m_queue->add(path, QStringLiteral("Take"), kBlogId, true);
+		m_queue->shutdown();
+		m_queue.reset();
+		writeFile(QByteArray(1600, 'b'));
+
+		startSession();
+		QCOMPARE(only().state, State::Failed);
+		QVERIFY(only().message.contains(QStringLiteral("changed")));
+		QCOMPARE(m_created, 0);
+
+		m_queue->start(only().id, kBlogId); // Retry
+		QTRY_COMPARE(only().state, State::Done);
+		QCOMPARE(m_uploaded.value("key1"), QByteArray(1600, 'b'));
+	}
+
+	void reportsADeletedFile()
+	{
+		startSession(true);
+		const QString path = writeFile("video");
+		m_queue->add(path, QStringLiteral("Take"), kBlogId, true);
+		QVERIFY(QFile::remove(path));
+		m_queue->setPaused(false);
+		QCOMPARE(only().state, State::Failed);
+		QVERIFY(only().message.contains(QStringLiteral("no longer")));
+	}
+
+	void neverStartsWhatTheUserDidNotStart()
+	{
+		startSession();
+		const int cancelled =
+			m_queue->add(writeFile("one", QStringLiteral("1.mp4")), QStringLiteral("1"), kBlogId, true);
+		m_queue->cancel(cancelled);
+		m_queue->add(writeFile("two", QStringLiteral("2.mp4")), QStringLiteral("2"), kBlogId, false);
+		QTRY_COMPARE(stateOf(cancelled), State::Cancelled);
+		m_queue->shutdown();
+		m_queue.reset();
+
+		startSession();
+		QTest::qWait(100);
+		QCOMPARE(m_queue->jobs().at(0).state, State::Cancelled);
+		QCOMPARE(m_queue->jobs().at(1).state, State::Pending);
+		QVERIFY(m_queue->jobs().at(1).selected);
+		QCOMPARE(m_created, 0);
+	}
+
+	void setsAnUnreadableQueueAside()
+	{
+		QFile file(queuePath());
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.write("not json");
+		file.close();
+		startSession();
+		QVERIFY(m_queue->jobs().isEmpty());
+		QVERIFY(QFile::exists(queuePath() + QStringLiteral(".unreadable")));
+	}
+};
+
+QTEST_GUILESS_MAIN(TestUploadController)
+#include "test-upload-controller.moc"
