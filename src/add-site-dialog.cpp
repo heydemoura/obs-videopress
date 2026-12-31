@@ -4,6 +4,7 @@
 #include "add-site-dialog.hpp"
 
 #include "credential-store.hpp"
+#include "dock-widgets.hpp"
 
 #include <obs-module.h>
 #include <plugin-support.h>
@@ -48,7 +49,7 @@ QString describe(const ApiError &error)
 {
 	if (!error.message.isEmpty())
 		return error.message;
-	return error.httpStatus ? QStringLiteral("HTTP %1").arg(error.httpStatus) : QStringLiteral("Unknown error");
+	return error.httpStatus ? QStringLiteral("HTTP %1").arg(error.httpStatus) : text("VideoPress.Error.Unknown");
 }
 
 } // namespace
@@ -204,6 +205,7 @@ void AddSiteDialog::showError(QLabel *label, const QString &message)
 	setBusy(false);
 	label->setStyleSheet(QStringLiteral("color: #e5484d;"));
 	label->setText(message.toHtmlEscaped());
+	announce(this, message);
 }
 
 void AddSiteDialog::checkAddress()

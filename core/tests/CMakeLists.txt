@@ -14,6 +14,7 @@ foreach(
   ITEMS
     test-api-error
     test-jetpack-site-client
+    test-locale
     test-oauth
     test-settings-store
     test-threaded-upload
@@ -38,7 +39,12 @@ add_executable(
   "${_plugin_src}/upload-controller.hpp"
 )
 target_include_directories(test-upload-controller PRIVATE stubs "${_plugin_src}")
+target_compile_definitions(
+  test-upload-controller
+  PRIVATE LOCALE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../data/locale/en-US.ini"
+)
 target_link_libraries(test-upload-controller PRIVATE videopress-core videopress-test-support Qt6::Test)
 set_target_properties(test-upload-controller PROPERTIES AUTOMOC ON)
 add_test(NAME test-upload-controller COMMAND test-upload-controller)
 set_tests_properties(test-upload-controller PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+target_compile_definitions(test-locale PRIVATE REPO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../..")

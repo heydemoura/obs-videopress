@@ -36,7 +36,11 @@ constexpr qint64 kRateWarmupMs = 3000;
 constexpr int kMaxServerAttempts = 10;
 
 const QByteArray kUserAgent = QByteArrayLiteral("obs-videopress/") + PLUGIN_VERSION;
-const QString kNoPassword = QStringLiteral("No saved password for this site. Remove the site and add it again.");
+
+QString text(const char *key)
+{
+	return QString::fromUtf8(obs_module_text(key));
+}
 
 qint64 modifiedMs(const QFileInfo &info)
 {
@@ -142,30 +146,27 @@ QString describe(const ApiError &error)
 	if (error.kind == videopress::ErrorKind::Forbidden) {
 		switch (error.forbiddenReason) {
 		case videopress::ForbiddenReason::VideoPressDisabled:
-			return QStringLiteral(
-				"VideoPress is turned off on this site (Jetpack → Settings → Performance).");
+			return text("VideoPress.Error.Disabled");
 		case videopress::ForbiddenReason::QuotaExceeded:
-			return QStringLiteral("Not enough VideoPress storage left on this site.");
+			return text("VideoPress.Error.NoStorage");
 		case videopress::ForbiddenReason::SiteBlocked:
-			return QStringLiteral("VideoPress uploads are blocked for this site.");
+			return text("VideoPress.Error.Blocked");
 		case videopress::ForbiddenReason::TrialExpired:
-			return QStringLiteral("The VideoPress trial for this site has expired.");
+			return text("VideoPress.Error.TrialExpired");
 		default:
 			break;
 		}
 	}
 	if (error.kind == videopress::ErrorKind::Unauthorized)
-		return QStringLiteral("The application password was rejected. Remove the site and add it again.");
-	return error.message.isEmpty() ? QStringLiteral("Upload failed (HTTP %1)").arg(error.httpStatus)
-				       : error.message;
+		return text("VideoPress.Error.BadPassword");
+	return error.message.isEmpty() ? text("VideoPress.Error.Http").arg(error.httpStatus) : error.message;
 }
 
 QString detailsError(const UploadController::Job &job, const QString &reason)
 {
 	const bool stillPublic = (job.unsentDetails & UploadController::PrivacyDetail) &&
 				 job.privacy == videopress::Privacy::Private;
-	return (stillPublic ? QStringLiteral("Uploaded, but not set to private: %1")
-			    : QStringLiteral("Uploaded, but its details were not saved: %1"))
+	return (stillPublic ? text("VideoPress.Error.NotPrivate") : text("VideoPress.Error.DetailsNotSaved"))
 		.arg(reason);
 }
 
@@ -316,14 +317,13 @@ void UploadController::start(int id, qint64 blogId)
 
 	if (!info.isFile()) {
 		job->state = State::Failed;
-		job->message = QStringLiteral("The file is no longer at %1.").arg(info.absolutePath());
+		job->message = text("VideoPress.Error.FileMissing").arg(info.absolutePath());
 	} else if (job->bytesTotal > kMaxUploadBytes) {
 		job->state = State::Failed;
-		job->message = QStringLiteral("Larger than the 6 GB upload limit. Turn on automatic file splitting in "
-					      "Settings → Output → Recording, or lower the bitrate.");
+		job->message = text("VideoPress.Error.TooLarge");
 	} else if (!m_settings->site(blogId)) {
 		job->state = State::Failed;
-		job->message = QStringLiteral("Choose a site first.");
+		job->message = text("VideoPress.Error.NoSite");
 	} else {
 		job->state = State::Queued;
 	}
@@ -466,8 +466,8 @@ void UploadController::sendDetails(Job &job)
 {
 	const std::optional<videopress::SiteCredentials> credentials = credentialsFor(job.blogId);
 	if (!credentials || job.mediaId <= 0) {
-		job.message = detailsError(job, credentials ? QStringLiteral("The site did not say which video it is.")
-							    : kNoPassword);
+		job.message = detailsError(job, credentials ? text("VideoPress.Error.UnknownVideo")
+							    : text("VideoPress.Error.NoPassword"));
 		changed(job.id);
 		return;
 	}
@@ -599,19 +599,19 @@ void UploadController::begin(Job &job)
 {
 	const QFileInfo info(job.path);
 	if (!info.isFile()) {
-		fail(job, QStringLiteral("The file is no longer at %1.").arg(info.absolutePath()));
+		fail(job, text("VideoPress.Error.FileMissing").arg(info.absolutePath()));
 		pump();
 		return;
 	}
 	if (info.size() != job.bytesTotal || modifiedMs(info) != job.modifiedMs) {
-		fail(job, QStringLiteral("The file changed after it was queued. Retry to upload the new version."));
+		fail(job, text("VideoPress.Error.FileChanged"));
 		pump();
 		return;
 	}
 
 	const std::optional<videopress::SiteCredentials> credentials = credentialsFor(job.blogId);
 	if (!credentials) {
-		fail(job, kNoPassword);
+		fail(job, text("VideoPress.Error.NoPassword"));
 		pump();
 		return;
 	}

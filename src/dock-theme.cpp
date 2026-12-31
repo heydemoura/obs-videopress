@@ -177,7 +177,7 @@ QString DockTheme::styleSheet() const
 #vpDock QLabel[vpRole="error"] { font-size: 12px; color: %danger; }
 #vpDock QLabel[vpRole="link"] { font-size: 12px; }
 #vpDock QWidget#vpFooter { background: %surface; border-top: 1px solid %divider; }
-#vpDock QWidget#vpListFrame { border-top: 1px solid %divider; }
+#vpDock QWidget#vpListLine { background: %divider; }
 #vpDock QScrollArea { background: transparent; border: none; }
 #vpDock QScrollArea > QWidget > QWidget { background: transparent; }
 
@@ -189,7 +189,6 @@ QString DockTheme::styleSheet() const
 #vpDock QPushButton:hover { background: %hover; }
 #vpDock QPushButton:pressed { background: %press; }
 #vpDock QPushButton:disabled { color: %n500; }
-#vpDock QPushButton:focus { outline: none; }
 #vpDock QPushButton[vpRole="primary"] { background: %accent; color: %onAccent; border-color: %accent; }
 #vpDock QPushButton[vpRole="primary"]:hover { background: %accent600; }
 #vpDock QPushButton[vpRole="primary"]:pressed { background: %accent700; }
@@ -207,6 +206,8 @@ QString DockTheme::styleSheet() const
 	background: %surface; border: 1px solid %divider; padding: 0 10px; min-height: 34px;
 }
 #vpDock QPushButton[vpRole="input"]:hover { border-color: %inputHover; background: %surface; }
+#vpDock QPushButton:focus { outline: none; border-color: %accent; }
+#vpDock QPushButton[vpRole="primary"]:focus { border-color: %text; }
 #vpDock QLineEdit, #vpDock QPlainTextEdit {
 	font-family: "%body"; font-size: 14px; color: %text; background: %surface;
 	border: 1px solid %divider; border-radius: 0; padding: 6px 10px; min-height: 20px;

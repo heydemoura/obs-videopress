@@ -251,6 +251,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	auto *scroll = new QScrollArea(m_listStack);
 	scroll->setWidgetResizable(true);
 	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setFocusPolicy(Qt::NoFocus); // its contents take the focus, and scroll into view
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *rowsHost = new QWidget(scroll);
 	m_rows = new QVBoxLayout(rowsHost);
@@ -264,6 +265,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	auto *emptyScroll = new QScrollArea(m_listStack);
 	emptyScroll->setWidgetResizable(true);
 	emptyScroll->setFrameShape(QFrame::NoFrame);
+	emptyScroll->setFocusPolicy(Qt::NoFocus); // its contents take the focus, and scroll into view
 	emptyScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	emptyScroll->setWidget(m_emptyList);
 	m_listStack->addWidget(emptyScroll);
@@ -272,8 +274,15 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	listFrameLayout->setContentsMargins(0, 0, 0, 0);
 	listFrameLayout->addWidget(m_listStack);
 
+	auto *listLine = new QWidget(this);
+	listLine->setObjectName(QStringLiteral("vpListLine"));
+	listLine->setAttribute(Qt::WA_StyledBackground, true);
+	listLine->setFixedHeight(1);
+	auto *lineRow = new QHBoxLayout();
+	lineRow->setContentsMargins(kSpace4, 0, kSpace4, 0);
+	lineRow->addWidget(listLine);
 	auto *listRow = new QHBoxLayout();
-	listRow->setContentsMargins(kSpace4, 0, kSpace4, 0);
+	listRow->setContentsMargins(kSpace4 - kRowInset, 0, kSpace4 - kRowInset, 0);
 	listRow->addWidget(m_listFrame);
 
 	// — Footer: auto-upload toggle; status text + Upload N / Cancel all ————————
@@ -318,6 +327,7 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	layout->addWidget(m_sitesEmpty);
 	layout->addWidget(m_siteField);
 	layout->addLayout(headerRow);
+	layout->addLayout(lineRow);
 	layout->addLayout(listRow, 1);
 	layout->addWidget(footer);
 
@@ -349,9 +359,15 @@ VideoPressDock::VideoPressDock(videopress::SettingsStore *settings, const QStrin
 	});
 	m_relativeTimeTicker.start();
 
+	registerRowAccessibility(true);
 	applyTheme();
 	reloadProfile();
 	updateListState();
+}
+
+VideoPressDock::~VideoPressDock()
+{
+	registerRowAccessibility(false);
 }
 
 // — Theme ————————————————————————————————————————————————————————————————
@@ -452,6 +468,7 @@ void VideoPressDock::refreshSites()
 		m_siteName->setText(site->name);
 		m_siteDomain->setText(site->siteUrl.host());
 		m_sitePicker->setToolTip(site->siteUrl.toString());
+		m_sitePicker->setAccessibleName(QStringLiteral("%1: %2").arg(text("VideoPress.Site"), site->name));
 	}
 
 	const bool sessionOnly = hasSites && !credential_store::isPersistent();
@@ -499,8 +516,12 @@ void VideoPressDock::continueFromEmptyState()
 	const QUrl siteUrl = videopress::JetpackSiteClient::normalizeSiteUrl(m_emptyAddress->text(), &error);
 	m_emptyError->setText(error);
 	m_emptyError->setVisible(!siteUrl.isValid());
-	if (siteUrl.isValid())
+	if (siteUrl.isValid()) {
 		addSite(siteUrl.toString());
+	} else {
+		m_emptyAddress->setFocus();
+		announce(this, error);
+	}
 }
 
 void VideoPressDock::addSite(const QString &address)
@@ -754,7 +775,40 @@ void VideoPressDock::addRow(int jobId)
 			QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(job->path).absolutePath()));
 	});
 
+	if (const UploadController::Job *job = m_uploads->job(jobId))
+		m_announced.insert(jobId, job->state); // only news is announced
 	updateRow(jobId);
+	updateTabOrder();
+}
+
+// New rows go on top, but Tab follows the order in which widgets were made.
+void VideoPressDock::updateTabOrder()
+{
+	QWidget *previous = m_uploadFile;
+	const auto append = [&previous](QWidget *next) {
+		setTabOrder(previous, next);
+		previous = next;
+	};
+	for (int i = 0; i < m_rows->count(); ++i) {
+		if (auto *row = qobject_cast<RecordingRow *>(m_rows->itemAt(i)->widget())) {
+			for (QWidget *control : row->focusOrder())
+				append(control);
+		}
+	}
+	for (QWidget *control : {static_cast<QWidget *>(m_autoUpload), static_cast<QWidget *>(m_options),
+				 static_cast<QWidget *>(m_uploadSelected), static_cast<QWidget *>(m_cancelAll)})
+		append(control);
+}
+
+void VideoPressDock::announceState(const UploadController::Job &job)
+{
+	if (m_announced.value(job.id) == job.state)
+		return;
+	m_announced.insert(job.id, job.state);
+	if (job.state == UploadController::State::Done)
+		announce(this, text("VideoPress.Announce.Uploaded").arg(job.title));
+	else if (job.state == UploadController::State::Failed)
+		announce(this, text("VideoPress.Announce.Failed").arg(job.title, job.message));
 }
 
 void VideoPressDock::editDetails(int jobId)
@@ -779,6 +833,7 @@ void VideoPressDock::editDetails(int jobId)
 				m_uploads->start(jobId, saved->blogChosen ? saved->blogId : activeBlogId());
 		});
 	dialog->show();
+	dialog->activateWindow(); // so that typing goes to it
 }
 
 void VideoPressDock::deleteFile(int jobId)
@@ -819,6 +874,7 @@ void VideoPressDock::updateRow(int jobId)
 	if (!row || !job)
 		return;
 	row->setJob(*job);
+	announceState(*job);
 	const SiteEntry *site = job->blogChosen && job->blogId != activeBlogId() ? m_settings->site(job->blogId)
 										 : nullptr;
 	row->setSiteName(site ? site->name : QString());
@@ -837,6 +893,7 @@ void VideoPressDock::removeRow(int jobId)
 {
 	if (RecordingRow *row = m_rowWidgets.take(jobId))
 		row->deleteLater();
+	m_announced.remove(jobId);
 	if (DetailsDialog *dialog = m_detailsDialogs.take(jobId))
 		dialog->close();
 	updateListState();
