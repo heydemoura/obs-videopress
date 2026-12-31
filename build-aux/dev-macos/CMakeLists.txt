@@ -38,14 +38,19 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Network)
 
 # libobs and obs-frontend-api come from the installed app; their install names are
 # @rpath-relative, so the plugin resolves them inside OBS at runtime.
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/obs-config/obsconfig.h" "#pragma once\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n")
+file(
+  WRITE
+  "${CMAKE_CURRENT_BINARY_DIR}/obs-config/obsconfig.h"
+  "#pragma once\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n"
+)
 
 add_library(OBS::libobs SHARED IMPORTED)
 set_target_properties(
   OBS::libobs
   PROPERTIES
     IMPORTED_LOCATION "${OBS_APP}/Contents/Frameworks/libobs.framework/Versions/A/libobs"
-    INTERFACE_INCLUDE_DIRECTORIES "${OBS_SOURCE_DIR}/libobs;${CMAKE_CURRENT_BINARY_DIR}/obs-config;${OBS_DEPS_DIR}/include"
+    INTERFACE_INCLUDE_DIRECTORIES
+      "${OBS_SOURCE_DIR}/libobs;${CMAKE_CURRENT_BINARY_DIR}/obs-config;${OBS_DEPS_DIR}/include"
 )
 
 add_library(OBS::obs-frontend-api SHARED IMPORTED)
@@ -126,7 +131,8 @@ set(_tls_dir "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}>/PlugIns/tls")
 add_custom_command(
   TARGET ${PROJECT_NAME}
   POST_BUILD
-  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_repo_root}/data" "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}>/Resources"
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy_directory "${_repo_root}/data" "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}>/Resources"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${_tls_dir}"
   COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:Qt6::QSecureTransportBackendPlugin>" "${_tls_dir}/"
   COMMAND codesign --force --sign - "${_tls_dir}/$<TARGET_FILE_NAME:Qt6::QSecureTransportBackendPlugin>"
